@@ -152,7 +152,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         // 別の外部モニターへ切り替える場合や復旧リトライ時は、10秒タイムアウトを避けるため事前にサンプルレートを再初期化する。
         let shouldPreReset = preResetTimeline || (previousDeviceID != kAudioObjectUnknown && previousDeviceID != outputDevice.id)
         if shouldPreReset {
-            Self.resetSampleRateTimeline(deviceID: outputDevice.id)
+            Self.resetSampleRateTimeline(deviceID: outputDevice.id, settleInterval: 0.12)
         }
 
         let clientData = Unmanaged.passUnretained(renderContext).toOpaque()
@@ -172,7 +172,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
         var startStatus = AudioDeviceStart(outputDevice.id, outputIOProcID)
         if startStatus != noErr && !shouldPreReset {
-            Self.resetSampleRateTimeline(deviceID: outputDevice.id)
+            Self.resetSampleRateTimeline(deviceID: outputDevice.id, settleInterval: 0.25)
             startStatus = AudioDeviceStart(outputDevice.id, outputIOProcID)
         }
         guard startStatus == noErr else {
@@ -324,10 +324,17 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         let activeSessionIDs = Set(sessions.map(\.id))
         var currentAppTaps = stateLock.withLock { $0.appTaps }
 
-        // 終了したセッションまたはプロセス一覧が変わったセッションの Tap を破棄する。
+        // 終了・プロセス変更・既定音量(1.0)非ミュートへ戻ったセッションの個別 Tap を破棄し、
+        // 通知音等の短命プロセスで Global Fallback Tap が再生成されないようにする。
         var removedKeys: [String] = []
         for (sessionID, handle) in currentAppTaps {
             if !activeSessionIDs.contains(sessionID) {
+                removedKeys.append(sessionID)
+                continue
+            }
+            let volume = settings.appVolumes[sessionID] ?? 1.0
+            let muted = settings.appMuted[sessionID] ?? false
+            if !(volume < 0.999 || muted) {
                 removedKeys.append(sessionID)
                 continue
             }
@@ -343,11 +350,12 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             }
         }
 
-        // 既存セッションの音量・ミュート・ルーティングを更新し、新規セッションは Tap を生成する。
+        // 個別音量またはミュートが設定されたアプリのみ個別 Tap を維持・生成し、その他は常設 Global Tap に任せる。
         var usedSlots = Set(currentAppTaps.values.map(\.slotIndex))
         for session in sessions {
             let volume = settings.appVolumes[session.id] ?? 1.0
             let muted = settings.appMuted[session.id] ?? false
+            let needsDedicatedTap = volume < 0.999 || muted
             let appGain = AudioDSP.effectiveGain(volume: volume, muted: muted)
             let routing = appRoutings[session.id] ?? .stereo
 
@@ -357,9 +365,9 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
                     gain: appGain,
                     routing: routing
                 )
-            } else if let freeSlot = (1..<Self.maxSlots).first(where: { !usedSlots.contains($0) }),
-                      !session.processObjectIDs.isEmpty,
-                      session.isPlaying || volume < 0.999 || muted {
+            } else if needsDedicatedTap,
+                      let freeSlot = (1..<Self.maxSlots).first(where: { !usedSlots.contains($0) }),
+                      !session.processObjectIDs.isEmpty {
                 do {
                     let slot = renderContext.slot(at: freeSlot)
                     let handle = try createAppTapHandle(
@@ -428,7 +436,10 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
     // MARK: - CoreAudio SampleRate リセット & Process Tap 生成・破棄
 
-    private static func resetSampleRateTimeline(deviceID: AudioDeviceID) {
+    private static func resetSampleRateTimeline(
+        deviceID: AudioDeviceID,
+        settleInterval: TimeInterval = 0.12
+    ) {
         let originalRate = readNominalSampleRate(deviceID: deviceID) ?? 48_000.0
         let alternateRate: Double = (originalRate == 44_100.0) ? 48_000.0 : 44_100.0
         var address = AudioObjectPropertyAddress(
@@ -445,7 +456,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             UInt32(MemoryLayout<Double>.size),
             &temp
         )
-        Thread.sleep(forTimeInterval: 0.25)
+        Thread.sleep(forTimeInterval: settleInterval)
         var restore = originalRate
         _ = AudioObjectSetPropertyData(
             deviceID,
@@ -455,7 +466,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             UInt32(MemoryLayout<Double>.size),
             &restore
         )
-        Thread.sleep(forTimeInterval: 0.25)
+        Thread.sleep(forTimeInterval: settleInterval)
     }
 
     private func createAppTapHandle(
@@ -1056,7 +1067,7 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
         var currentScale = context.smoothedScale
 
         for i in 0..<chunkFrames {
-            currentScale += (targetScale - currentScale) * 0.005
+            currentScale += (targetScale - currentScale) * 0.002
             let outFrame = offset + i
             let rawL = context.mixCh0[i] * currentScale
             let rawR = context.mixCh1[i] * currentScale
