@@ -24,6 +24,7 @@ public final class AppCoordinator {
     private var currentSnapshot = WindowTrackingSnapshot()
     private var currentNowPlaying: NowPlayingInfo?
     private var savedSystemOutputDeviceID: AudioDeviceID?
+    private var savedDefaultOutputDeviceID: AudioDeviceID?
     private var activePairKey: String?
     private var startingPairKey: String?
     private var failedPairKey: String?
@@ -280,7 +281,7 @@ public final class AppCoordinator {
 
         guard pair.isReady, let left = pair.left, let right = pair.right else {
             stopEngineAsync()
-            restoreSystemOutputDeviceIfNeeded()
+            syncSystemAndDefaultOutputDevices(preferredDeviceID: pair.left?.id ?? pair.right?.id)
             viewModel.isBypassed = true
             if settings.leftDeviceUID == nil || settings.rightDeviceUID == nil {
                 viewModel.bypassReason = "Assign Left and Right display outputs in Settings."
@@ -301,7 +302,7 @@ public final class AppCoordinator {
             viewModel.isBypassed = false
             viewModel.bypassReason = nil
             mediaKeyInterceptor.isBypassed = false
-            syncSystemOutputDevice(activeLeftDeviceID: left.id, enabled: settings.routeSystemSounds)
+            syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
             syncEngineAndViewModelApps()
             return
         }
@@ -311,12 +312,14 @@ public final class AppCoordinator {
             viewModel.isBypassed = true
             viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Refresh."
             mediaKeyInterceptor.isBypassed = true
+            syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
             syncEngineAndViewModelApps()
             return
         }
 
         // 既に同じペアを起動中なら完了を待つ
         if startingPairKey == targetPairKey {
+            syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
             syncEngineAndViewModelApps()
             return
         }
@@ -327,6 +330,7 @@ public final class AppCoordinator {
         viewModel.isBypassed = true
         viewModel.bypassReason = "Connecting displays..."
         mediaKeyInterceptor.isBypassed = true
+        syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
 
         let engine = audioEngine
         engineQueue.async { [weak self] in
@@ -344,10 +348,7 @@ public final class AppCoordinator {
                     self.viewModel.isBypassed = false
                     self.viewModel.bypassReason = nil
                     self.mediaKeyInterceptor.isBypassed = false
-                    self.syncSystemOutputDevice(
-                        activeLeftDeviceID: left.id,
-                        enabled: self.viewModel.settings.routeSystemSounds
-                    )
+                    self.syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
                     self.syncEngineAndViewModelApps()
                 }
             } catch {
@@ -357,7 +358,7 @@ public final class AppCoordinator {
                     self.startingPairKey = nil
                     self.activePairKey = nil
                     self.failedPairKey = targetPairKey
-                    self.restoreSystemOutputDeviceIfNeeded()
+                    self.syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
                     self.viewModel.isBypassed = true
                     self.viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Refresh."
                     self.mediaKeyInterceptor.isBypassed = true
@@ -383,25 +384,45 @@ public final class AppCoordinator {
         return "\(leftUID)|\(rightUID)"
     }
 
-    /// システム効果音（スクショ・通知音等）の出力先をディスプレイへ切り替え、無効化時は元へ戻す。
-    private func syncSystemOutputDevice(activeLeftDeviceID: AudioDeviceID, enabled: Bool) {
-        if enabled {
-            if savedSystemOutputDeviceID == nil {
-                savedSystemOutputDeviceID = deviceManager.getDefaultSystemOutputDeviceID()
-            }
-            if deviceManager.getDefaultSystemOutputDeviceID() != activeLeftDeviceID {
-                _ = deviceManager.setDefaultSystemOutputDevice(deviceID: activeLeftDeviceID)
-            }
-        } else {
+    /// 通知音・スクショ音および内蔵スピーカー向け既定出力を外部ディスプレイへ退避し、無効化時は元へ戻す。
+    private func syncSystemAndDefaultOutputDevices(preferredDeviceID: AudioDeviceID?) {
+        let externalFallbackID = currentDevices.first(where: {
+            $0.transportType != kAudioDeviceTransportTypeBuiltIn && $0.channelCount >= 2
+        })?.id
+        let targetExternalID = preferredDeviceID ?? externalFallbackID
+
+        guard viewModel.settings.routeSystemSounds, let targetExternalID else {
             restoreSystemOutputDeviceIfNeeded()
+            return
+        }
+
+        if savedSystemOutputDeviceID == nil {
+            savedSystemOutputDeviceID = deviceManager.getDefaultSystemOutputDeviceID()
+        }
+        if deviceManager.getDefaultSystemOutputDeviceID() != targetExternalID {
+            _ = deviceManager.setDefaultSystemOutputDevice(deviceID: targetExternalID)
+        }
+
+        if let currentDefaultID = deviceManager.getDefaultOutputDeviceID(),
+           let currentDefault = currentDevices.first(where: { $0.id == currentDefaultID }),
+           currentDefault.transportType == kAudioDeviceTransportTypeBuiltIn {
+            if savedDefaultOutputDeviceID == nil {
+                savedDefaultOutputDeviceID = currentDefaultID
+            }
+            _ = deviceManager.setDefaultOutputDevice(deviceID: targetExternalID)
         }
     }
 
-    /// 退避していた元のシステム効果音出力デバイスを復元する。
+    /// 退避していた元のシステム効果音出力デバイスおよび既定出力デバイスを復元する。
     private func restoreSystemOutputDeviceIfNeeded() {
-        guard let savedID = savedSystemOutputDeviceID else { return }
-        savedSystemOutputDeviceID = nil
-        _ = deviceManager.setDefaultSystemOutputDevice(deviceID: savedID)
+        if let savedID = savedSystemOutputDeviceID {
+            savedSystemOutputDeviceID = nil
+            _ = deviceManager.setDefaultSystemOutputDevice(deviceID: savedID)
+        }
+        if let savedDefaultID = savedDefaultOutputDeviceID {
+            savedDefaultOutputDeviceID = nil
+            _ = deviceManager.setDefaultOutputDevice(deviceID: savedDefaultID)
+        }
     }
 
     private func syncEngineAndViewModelApps() {
