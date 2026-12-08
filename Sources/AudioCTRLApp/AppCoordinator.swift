@@ -28,6 +28,7 @@ public final class AppCoordinator {
     private var activePairKey: String?
     private var startingPairKey: String?
     private var failedPairKey: String?
+    private var lastAssignedPairKey: String?
     private var lastObservedCallbackCount: UInt64 = 0
     private var stalledTickCount: Int = 0
     private var recoveryAttemptedForKey: String?
@@ -73,6 +74,18 @@ public final class AppCoordinator {
         testToneTask = nil
         saveTask?.cancel()
         saveTask = nil
+        if hasStarted {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(viewModel.settings) {
+                let fileURL = AppSettingsStore.defaultFileURL()
+                try? FileManager.default.createDirectory(
+                    at: fileURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try? data.write(to: fileURL, options: [.atomic])
+            }
+        }
 
         mediaKeyInterceptor.stop()
         nowPlayingMonitor.stop()
@@ -82,7 +95,7 @@ public final class AppCoordinator {
         activePairKey = nil
         startingPairKey = nil
         let engine = audioEngine
-        engineQueue.async {
+        engineQueue.sync {
             engine.stop()
         }
         restoreSystemOutputDeviceIfNeeded()
@@ -100,6 +113,7 @@ public final class AppCoordinator {
         windowTracker.mode = updated.mode
         windowTracker.swapDisplays = false
         windowTracker.appOverrides = updated.appOverrides
+        lastAssignedPairKey = pairKey(leftUID: updated.leftDeviceUID, rightUID: updated.rightDeviceUID)
     }
 
     private func startSubsystems() {
@@ -278,8 +292,9 @@ public final class AppCoordinator {
     // MARK: - Event Handlers
 
     private func handleSettingsChanged(_ newSettings: AudioSettings) {
-        if let pairKey = pairKey(leftUID: newSettings.leftDeviceUID, rightUID: newSettings.rightDeviceUID),
-           pairKey != failedPairKey {
+        let newPairKey = pairKey(leftUID: newSettings.leftDeviceUID, rightUID: newSettings.rightDeviceUID)
+        if newPairKey != lastAssignedPairKey {
+            lastAssignedPairKey = newPairKey
             failedPairKey = nil
         }
         windowTracker.mode = newSettings.mode
@@ -438,12 +453,10 @@ public final class AppCoordinator {
         let targetDevice = target.device
         let targetSide = target.side
         engineQueue.async { [weak self] in
-            engine.stop()
             do {
                 try engine.start(outputDevice: targetDevice, side: targetSide, preResetTimeline: forcePreReset)
                 Task { @MainActor [weak self] in
                     guard let self, self.startingPairKey == targetKey else {
-                        engine.stop()
                         return
                     }
                     self.startingPairKey = nil

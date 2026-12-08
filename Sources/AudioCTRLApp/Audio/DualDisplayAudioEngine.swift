@@ -55,6 +55,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         var outputDevice: AudioOutputDevice?
         var outputSide: DisplaySide = .left
         var outputDeviceID: AudioDeviceID = kAudioObjectUnknown
+        var lastDrivenDeviceID: AudioDeviceID = kAudioObjectUnknown
         var outputIOProcID: AudioDeviceIOProcID?
         var renderContext: RenderEngineContext?
         var appTaps: [String: TapHandle] = [:]
@@ -106,7 +107,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             return
         }
 
-        let previousDeviceID = stateLock.withLock { $0.outputDeviceID }
+        let previousDeviceID = stateLock.withLock { $0.lastDrivenDeviceID }
         stopLocked()
 
         // 別の外部モニターへ切り替える場合や復旧リトライ時は、10秒タイムアウトを避けるため事前にサンプルレートを再初期化する。
@@ -157,6 +158,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             state.outputDevice = outputDevice
             state.outputSide = side
             state.outputDeviceID = outputDevice.id
+            state.lastDrivenDeviceID = outputDevice.id
             state.outputIOProcID = outputIOProcID
             state.renderContext = renderContext
             return (state.lastSettings, state.lastSessions, state.lastRoutings)

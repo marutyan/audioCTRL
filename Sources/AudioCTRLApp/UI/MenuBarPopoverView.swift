@@ -139,22 +139,23 @@ public struct MenuBarPopoverView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
                 masterVolumeCard
+                    .opacity(viewModel.isBypassed ? 0.45 : 1.0)
+                    .disabled(viewModel.isBypassed)
 
                 appRoutingSection
+                    .opacity(viewModel.isBypassed ? 0.45 : 1.0)
+                    .disabled(viewModel.isBypassed)
             }
-            .opacity(viewModel.isBypassed ? 0.45 : 1.0)
-            .disabled(viewModel.isBypassed)
 
             footerBar
         }
     }
 
     private var bypassBanner: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(spacing: 8) {
             Image(systemName: "pause.circle.fill")
                 .font(.system(size: 13))
                 .foregroundStyle(.orange)
-                .padding(.top, 1)
 
             Text(
                 viewModel.bypassReason
@@ -163,6 +164,14 @@ public struct MenuBarPopoverView: View {
             .font(.system(size: 11))
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("Retry") {
+                viewModel.onRefreshDevicesRequested?()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.mini)
+            .tint(.orange)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
