@@ -340,7 +340,8 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
                     routing: routing
                 )
             } else if let freeSlot = (1..<Self.maxSlots).first(where: { !usedSlots.contains($0) }),
-                      !session.processObjectIDs.isEmpty {
+                      !session.processObjectIDs.isEmpty,
+                      session.isPlaying || volume < 0.999 || muted {
                 do {
                     let slot = renderContext.slot(at: freeSlot)
                     let handle = try createAppTapHandle(

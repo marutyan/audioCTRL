@@ -103,6 +103,12 @@ public final class AppCoordinator {
         hasStarted = false
     }
 
+    /// 音声出力中アプリ一覧を即時再取得して UI へ反映する。
+    public func refreshActiveApps() {
+        guard hasStarted else { return }
+        handleSessionsChanged(processMonitor.refreshSessions())
+    }
+
     // MARK: - Setup & Wiring
 
     private func applyLoadedSettings(_ settings: AudioSettings) {
@@ -379,7 +385,7 @@ public final class AppCoordinator {
     private func areBothDisplaysPlayingAudio() -> Bool {
         var hasLeft = false
         var hasRight = false
-        for session in currentSessions {
+        for session in currentSessions where session.isPlaying {
             switch currentSnapshot.appRoutings[session.parentPID] {
             case .leftOnly:
                 hasLeft = true
@@ -593,7 +599,7 @@ public final class AppCoordinator {
         var routingsBySessionID: [String: ResolvedRouting] = [:]
         var appItems: [ActiveAppItem] = []
 
-        for session in currentSessions {
+        for session in currentSessions where session.isPlaying {
             let override = settings.appOverrides[session.id] ?? .auto
             let resolved: ResolvedRouting
 
@@ -638,6 +644,7 @@ public final class AppCoordinator {
                     resolvedRouting: resolved,
                     volume: settings.appVolumes[session.id] ?? 1.0,
                     isMuted: settings.appMuted[session.id] ?? false,
+                    isPlaying: session.isPlaying,
                     mediaTitle: matchedNowPlaying?.title,
                     mediaSubtitle: matchedNowPlaying?.artist,
                     artwork: matchedNowPlaying?.artwork

@@ -46,7 +46,7 @@ public struct SettingsView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 4)
-                    .background(Color.accentColor, in: Capsule())
+                    .background(Color.blue, in: Capsule())
             }
             .buttonStyle(.plain)
         }
@@ -65,7 +65,7 @@ public struct SettingsView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
                         .background(
-                            isSelected ? Color.accentColor : Color.clear,
+                            isSelected ? Color.blue : Color.clear,
                             in: Capsule()
                         )
                 }
@@ -219,9 +219,7 @@ public struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .tint(.accentColor)
+            .toggleStyle(HighContrastBlueSwitchStyle())
 
             Toggle(
                 "Launch at Login",
@@ -230,9 +228,7 @@ public struct SettingsView: View {
                     set: { viewModel.setLaunchAtLogin($0) }
                 )
             )
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .tint(.green)
+            .toggleStyle(HighContrastBlueSwitchStyle())
             .font(.system(size: 11.5, weight: .medium))
 
             Divider()
@@ -293,7 +289,7 @@ public struct SettingsView: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 3)
             .background(
-                isGranted ? Color.primary.opacity(0.1) : Color.accentColor,
+                isGranted ? Color.primary.opacity(0.1) : Color.blue,
                 in: Capsule()
             )
         }
@@ -348,5 +344,44 @@ public struct SettingsView: View {
         }
         let pct = Int((abs(balance) * 100.0).rounded())
         return balance < 0 ? "L \(pct)%" : "R \(pct)%"
+    }
+}
+
+/// 暗い/明るいマテリアル背景上でも視認性が高い鮮やかな青のスイッチスタイル。
+private struct HighContrastBlueSwitchStyle: ToggleStyle {
+    private static let activeBlue = Color(red: 0.0, green: 0.48, blue: 1.0)
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer(minLength: 8)
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule()
+                        .fill(configuration.isOn ? Self.activeBlue : Color.primary.opacity(0.24))
+                        .frame(width: 34, height: 20)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    configuration.isOn ? Self.activeBlue.opacity(0.9) : Color.primary.opacity(0.22),
+                                    lineWidth: 0.8
+                                )
+                        )
+
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 16, height: 16)
+                        .shadow(color: Color.black.opacity(0.25), radius: 1.5, x: 0, y: 1)
+                        .padding(2)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(configuration.isOn ? "On" : "Off")
+        }
     }
 }

@@ -38,6 +38,8 @@ public struct ActiveAppItem: Identifiable {
     public var volume: Double
     /// アプリ個別ミュート状態。
     public var isMuted: Bool
+    /// 現在実際に音声を出力中かどうか。
+    public var isPlaying: Bool
     /// Now Playing のメディアタイトル（曲名・動画タイトル等）。
     public var mediaTitle: String?
     /// Now Playing のサブタイトル（アーティスト名・チャンネル名等）。
@@ -55,6 +57,7 @@ public struct ActiveAppItem: Identifiable {
         resolvedRouting: ResolvedRouting = .stereo,
         volume: Double = 1.0,
         isMuted: Bool = false,
+        isPlaying: Bool = true,
         mediaTitle: String? = nil,
         mediaSubtitle: String? = nil,
         artwork: NSImage? = nil
@@ -67,6 +70,7 @@ public struct ActiveAppItem: Identifiable {
         self.resolvedRouting = resolvedRouting
         self.volume = volume
         self.isMuted = isMuted
+        self.isPlaying = isPlaying
         self.mediaTitle = mediaTitle
         self.mediaSubtitle = mediaSubtitle
         self.artwork = artwork
