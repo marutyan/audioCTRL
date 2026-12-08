@@ -1,0 +1,575 @@
+import AppKit
+import AudioCTRLCore
+import SwiftUI
+
+/// メニューバーから開くメインの Liquid Glass ポップオーバービュー。
+public struct MenuBarPopoverView: View {
+    @Bindable private var viewModel: AudioCTRLViewModel
+
+    /// ViewModel を受け取ってポップオーバービューを初期化する。
+    public init(viewModel: AudioCTRLViewModel) {
+        self.viewModel = viewModel
+    }
+
+    public var body: some View {
+        GlassEffectContainer(spacing: 12) {
+            VStack(spacing: 12) {
+                headerBar
+
+                if viewModel.isShowingSettings {
+                    SettingsView(viewModel: viewModel)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
+                } else {
+                    mainContent
+                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                }
+            }
+            .padding(14)
+        }
+        .frame(width: 360)
+        .animation(.easeInOut(duration: 0.2), value: viewModel.isShowingSettings)
+    }
+
+    // MARK: - ヘッダー
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "headphones")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        LinearGradient(
+                            colors: [Color.accentColor, Color.teal],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+
+                Text("audioCTRL")
+                    .font(.system(size: 14, weight: .bold))
+            }
+
+            Spacer()
+
+            statusBadge
+
+            Button {
+                viewModel.isShowingSettings.toggle()
+            } label: {
+                Image(systemName: viewModel.isShowingSettings ? "xmark" : "gearshape")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular, in: Circle())
+            .help(viewModel.isShowingSettings ? "Back to Main" : "Settings")
+        }
+    }
+
+    private var statusBadge: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(viewModel.isBypassed ? Color.orange : Color.green)
+                .frame(width: 7, height: 7)
+            Text(viewModel.isBypassed ? "Bypassed" : "Active")
+                .font(.system(size: 11, weight: .semibold))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .glassEffect(.regular, in: Capsule())
+    }
+
+    // MARK: - メインコンテンツ
+
+    private var mainContent: some View {
+        VStack(spacing: 12) {
+            if viewModel.isBypassed {
+                bypassBanner
+            }
+
+            VStack(spacing: 12) {
+                modeSegmentedControl
+
+                HStack(spacing: 10) {
+                    DisplaySpeakerCard(
+                        side: .left,
+                        title: "Left",
+                        deviceName: viewModel.deviceDisplayName(for: .left),
+                        volume: Binding(
+                            get: { viewModel.settings.leftVolume },
+                            set: { viewModel.setVolume($0, for: .left) }
+                        ),
+                        isMuted: viewModel.settings.leftMuted,
+                        meterLevel: viewModel.leftMeterLevel,
+                        isWindowFollowActive: viewModel.settings.mode == .windowFollow
+                            && viewModel.activeVolumeTarget == .leftDisplay,
+                        onToggleMute: { viewModel.toggleMute(for: .left) }
+                    )
+
+                    DisplaySpeakerCard(
+                        side: .right,
+                        title: "Right",
+                        deviceName: viewModel.deviceDisplayName(for: .right),
+                        volume: Binding(
+                            get: { viewModel.settings.rightVolume },
+                            set: { viewModel.setVolume($0, for: .right) }
+                        ),
+                        isMuted: viewModel.settings.rightMuted,
+                        meterLevel: viewModel.rightMeterLevel,
+                        isWindowFollowActive: viewModel.settings.mode == .windowFollow
+                            && viewModel.activeVolumeTarget == .rightDisplay,
+                        onToggleMute: { viewModel.toggleMute(for: .right) }
+                    )
+                }
+
+                if viewModel.settings.mode == .stereo {
+                    masterVolumeCard
+                }
+
+                appRoutingSection
+            }
+            .opacity(viewModel.isBypassed ? 0.45 : 1.0)
+            .disabled(viewModel.isBypassed)
+
+            footerBar
+        }
+    }
+
+    private var bypassBanner: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "pause.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+
+            Text(
+                viewModel.bypassReason
+                    ?? "Audio control is bypassed. Audio passes directly through macOS default output."
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private var modeSegmentedControl: some View {
+        Picker(
+            "Mode",
+            selection: Binding(
+                get: { viewModel.settings.mode },
+                set: { viewModel.setMode($0) }
+            )
+        ) {
+            Text("Stereo").tag(OperationMode.stereo)
+            Text("Follow").tag(OperationMode.windowFollow)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    private var masterVolumeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Master")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Text("Stereo Output")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                MuteIconButton(
+                    isMuted: viewModel.settings.masterMuted,
+                    helpText: "Mute Master",
+                    action: { viewModel.toggleMasterMute() }
+                )
+
+                Slider(
+                    value: Binding(
+                        get: { viewModel.settings.masterVolume },
+                        set: { viewModel.setMasterVolume($0) }
+                    ),
+                    in: 0...1
+                )
+
+                Text(percentageText(viewModel.settings.masterMuted ? 0 : viewModel.settings.masterVolume))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, alignment: .trailing)
+            }
+        }
+        .padding(12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    // MARK: - 音声出力中アプリ一覧
+
+    private var appRoutingSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Active Apps")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("Route / Vol")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 2)
+
+            if viewModel.activeApps.isEmpty {
+                emptyAppsView
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(viewModel.activeApps) { app in
+                            ActiveAppRow(
+                                app: app,
+                                onSelectOverride: { override in
+                                    viewModel.setAppOverride(override, for: app.id)
+                                },
+                                onChangeVolume: { volume in
+                                    viewModel.setAppVolume(volume, for: app.id)
+                                },
+                                onToggleMute: {
+                                    viewModel.toggleAppMute(for: app.id)
+                                }
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+    }
+
+    private var emptyAppsView: some View {
+        VStack(spacing: 5) {
+            Image(systemName: "speaker.slash")
+                .font(.system(size: 16))
+                .foregroundStyle(.secondary)
+            Text("No active audio apps")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text("Play audio in any app to control it here.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - フッター
+
+    private var footerBar: some View {
+        HStack {
+            Button {
+                viewModel.isShowingSettings = true
+            } label: {
+                Text("Settings")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular, in: Capsule())
+
+            Spacer()
+
+            Button(role: .destructive) {
+                viewModel.onQuitRequested?()
+            } label: {
+                Text("Quit")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular, in: Capsule())
+        }
+    }
+}
+
+// MARK: - サブコンポーネント
+
+/// 左右ディスプレイ単位の音量・メーター・ミュートを表示するカード。
+private struct DisplaySpeakerCard: View {
+    let side: DisplaySide
+    let title: String
+    let deviceName: String
+    @Binding var volume: Double
+    let isMuted: Bool
+    let meterLevel: Float
+    let isWindowFollowActive: Bool
+    let onToggleMute: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(side == .left ? "L" : "R")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(isWindowFollowActive ? .white : .primary)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        isWindowFollowActive ? Color.accentColor : Color.primary.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                    Text(deviceName)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 4)
+
+                MuteIconButton(
+                    isMuted: isMuted,
+                    helpText: side == .left ? "Mute Left" : "Mute Right",
+                    action: onToggleMute
+                )
+            }
+
+            if isWindowFollowActive {
+                Text("Active")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.16), in: Capsule())
+            }
+
+            LevelMeterBar(level: isMuted ? 0 : meterLevel)
+
+            HStack(spacing: 6) {
+                Slider(value: $volume, in: 0...1)
+
+                Text(percentageText(isMuted ? 0 : volume))
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, alignment: .trailing)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    isWindowFollowActive ? Color.accentColor.opacity(0.7) : Color.clear,
+                    lineWidth: 1.5
+                )
+        )
+    }
+}
+
+/// 8 セグメントで構成される出力レベルメーター。
+private struct LevelMeterBar: View {
+    let level: Float
+    private let segmentCount = 8
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<segmentCount, id: \.self) { index in
+                let threshold = Float(index + 1) / Float(segmentCount)
+                let isLit = level >= threshold - 0.05
+                let isPeak = index >= segmentCount - 2
+
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(segmentColor(isLit: isLit, isPeak: isPeak))
+                    .frame(height: 4)
+            }
+        }
+    }
+
+    private func segmentColor(isLit: Bool, isPeak: Bool) -> Color {
+        guard isLit else {
+            return Color.primary.opacity(0.14)
+        }
+        return isPeak ? Color.orange : Color.green
+    }
+}
+
+/// アプリケーションごとのルーティング設定と個別音量を表示する行。
+private struct ActiveAppRow: View {
+    let app: ActiveAppItem
+    let onSelectOverride: (AppRoutingOverride) -> Void
+    let onChangeVolume: (Double) -> Void
+    let onToggleMute: () -> Void
+
+    private var hasMediaInfo: Bool {
+        app.artwork != nil || app.mediaTitle != nil
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                if hasMediaInfo {
+                    nowPlayingThumbnailView
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.mediaTitle ?? app.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        Text(app.mediaSubtitle ?? app.name)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                } else {
+                    appIconView(size: 24, cornerRadius: 6)
+
+                    Text(app.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 4)
+
+                Picker(
+                    "Output",
+                    selection: Binding(
+                        get: { app.override },
+                        set: { onSelectOverride($0) }
+                    )
+                ) {
+                    Text("Auto").tag(AppRoutingOverride.auto)
+                    Text("L").tag(AppRoutingOverride.left)
+                    Text("R").tag(AppRoutingOverride.right)
+                    Text("Both").tag(AppRoutingOverride.both)
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 74)
+            }
+
+            HStack(spacing: 8) {
+                MuteIconButton(
+                    isMuted: app.isMuted,
+                    helpText: "Mute \(app.name)",
+                    action: onToggleMute
+                )
+
+                Slider(
+                    value: Binding(
+                        get: { app.volume },
+                        set: { onChangeVolume($0) }
+                    ),
+                    in: 0...1
+                )
+
+                Text(percentageText(app.isMuted ? 0 : app.volume))
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, alignment: .trailing)
+            }
+        }
+        .padding(10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    /// 16:9 アスペクト比の Now Playing サムネイルと右下アプリアイコンオーバーレイを構築する。
+    @ViewBuilder
+    private var nowPlayingThumbnailView: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if let artwork = app.artwork {
+                Image(nsImage: artwork)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 46, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                appIconView(size: 13, cornerRadius: 3)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5)
+                    )
+                    .padding(2)
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 46, height: 26)
+                    .overlay {
+                        appIconView(size: 18, cornerRadius: 4)
+                    }
+            }
+        }
+        .frame(width: 46, height: 26)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+        )
+    }
+
+    /// 指定サイズでアプリアイコン（未取得時は頭文字バッジ）を表示する。
+    @ViewBuilder
+    private func appIconView(size: CGFloat, cornerRadius: CGFloat) -> some View {
+        if let icon = app.icon {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else {
+            Text(String(app.name.prefix(1)).uppercased())
+                .font(.system(size: max(8, size * 0.46), weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .background(
+                    Color.accentColor.opacity(0.8),
+                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                )
+        }
+    }
+}
+
+/// ミュート切替用の小型アイコンボタン。
+private struct MuteIconButton: View {
+    let isMuted: Bool
+    let helpText: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isMuted ? Color.red : Color.primary)
+                .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain)
+        .background(
+            isMuted ? Color.red.opacity(0.16) : Color.primary.opacity(0.08),
+            in: Circle()
+        )
+        .help(helpText)
+    }
+}
+
+/// 0.0〜1.0 の音量をパーセント表記へ変換する。
+private func percentageText(_ value: Double) -> String {
+    let clamped = min(max(value, 0.0), 1.0)
+    return "\(Int((clamped * 100.0).rounded()))%"
+}

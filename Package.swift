@@ -11,11 +11,19 @@ let package = Package(
         .library(
             name: "AudioCTRLCore",
             targets: ["AudioCTRLCore"]
+        ),
+        .executable(
+            name: "AudioCTRLApp",
+            targets: ["AudioCTRLApp"]
         )
     ],
     targets: [
         .target(
             name: "AudioCTRLCore"
+        ),
+        .executableTarget(
+            name: "AudioCTRLApp",
+            dependencies: ["AudioCTRLCore"]
         ),
         .testTarget(
             name: "AudioCTRLCoreTests",

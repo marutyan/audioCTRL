@@ -1,0 +1,1071 @@
+import AudioCTRLCore
+import CoreAudio
+import Foundation
+import Synchronization
+import os
+
+/// `DualDisplayAudioEngine` で発生する CoreAudio 構築・開始エラー。
+public enum DualDisplayAudioEngineError: Error, LocalizedError, Sendable {
+    case invalidDevices
+    case aggregateDeviceCreationFailed(OSStatus)
+    case processTapCreationFailed(OSStatus)
+    case tapUIDUnavailable(OSStatus)
+    case ioProcCreationFailed(OSStatus)
+    case deviceStartFailed(OSStatus)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidDevices:
+            return "左右の異なる出力デバイスが揃っていません。"
+        case .aggregateDeviceCreationFailed(let status):
+            return "Aggregate Device の作成に失敗しました (OSStatus: \(status))。"
+        case .processTapCreationFailed(let status):
+            return "Process Tap の作成に失敗しました (OSStatus: \(status))。"
+        case .tapUIDUnavailable(let status):
+            return "Tap UID の取得に失敗しました (OSStatus: \(status))。"
+        case .ioProcCreationFailed(let status):
+            return "IOProc の登録に失敗しました (OSStatus: \(status))。"
+        case .deviceStartFailed(let status):
+            return "オーディオデバイスの開始に失敗しました (OSStatus: \(status))。"
+        }
+    }
+}
+
+/// 左右ディスプレイを 4ch Private Aggregate Device として駆動し、アプリ別 Process Tap をミキシングするエンジン。
+public final class DualDisplayAudioEngine: @unchecked Sendable {
+    /// 同時管理可能な Tap スロットの最大数（スロット 0 は Global Tap、1..<maxSlots は個別アプリ Tap）。
+    private static let maxSlots = 32
+    /// グローバルフォールバック Tap 用の固定スロット番号。
+    private static let globalSlotIndex = 0
+    /// 1 IO サイクルで処理する最大フレームチャンク数。
+    private static let maxFrameChunk = 4096
+
+    private struct TapHandle {
+        let tapID: AudioObjectID
+        let tapUID: String
+        let aggregateDeviceID: AudioDeviceID
+        let ioProcID: AudioDeviceIOProcID
+        let inputContext: TapInputContext
+        let slotIndex: Int
+        let processObjectIDs: [AudioObjectID]
+    }
+
+    private struct EngineState {
+        var isRunning = false
+        var leftDevice: AudioOutputDevice?
+        var rightDevice: AudioOutputDevice?
+        var outputAggregateID: AudioDeviceID = kAudioObjectUnknown
+        var outputIOProcID: AudioDeviceIOProcID?
+        var renderContext: RenderEngineContext?
+        var appTaps: [String: TapHandle] = [:]
+        var globalTap: TapHandle?
+        var lastExcludedPIDObjects: [AudioObjectID] = []
+        var lastSettings = AudioSettings()
+        var lastSessions: [AudioAppSession] = []
+        var lastRoutings: [String: ResolvedRouting] = [:]
+    }
+
+    private let stateLock = OSAllocatedUnfairLock(initialState: EngineState())
+    private let lifecycleLock = NSLock()
+    private let meterPair = AtomicMeterPair()
+    private let selfPID = ProcessInfo.processInfo.processIdentifier
+
+    /// エンジンが現在動作中かどうか。
+    public var isRunning: Bool {
+        stateLock.withLock { $0.isRunning }
+    }
+
+    /// エンジンを初期化する。
+    public init() {}
+
+    deinit {
+        stop()
+    }
+
+    /// 左右ディスプレイ用デバイスから 4ch Private Aggregate Device を生成してオーディオ処理を開始する。
+    public func start(leftDevice: AudioOutputDevice, rightDevice: AudioOutputDevice) throws {
+        guard leftDevice.id != rightDevice.id else {
+            throw DualDisplayAudioEngineError.invalidDevices
+        }
+
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
+        let alreadySameRunning = stateLock.withLock { state in
+            state.isRunning
+                && state.leftDevice?.uid == leftDevice.uid
+                && state.rightDevice?.uid == rightDevice.uid
+        }
+        if alreadySameRunning {
+            return
+        }
+
+        stopLocked()
+
+        let outputAggregateID = try Self.createOutputAggregateDevice(
+            leftDevice: leftDevice,
+            rightDevice: rightDevice
+        )
+
+        let outputSampleRate = Self.readNominalSampleRate(deviceID: outputAggregateID)
+            ?? leftDevice.sampleRate
+
+        let renderContext = RenderEngineContext(
+            maxSlots: Self.maxSlots,
+            maxFrameChunk: Self.maxFrameChunk,
+            outputSampleRate: outputSampleRate,
+            meterPair: meterPair
+        )
+
+        let clientData = Unmanaged.passUnretained(renderContext).toOpaque()
+        var outputIOProcID: AudioDeviceIOProcID?
+        let createIOStatus = AudioDeviceCreateIOProcID(
+            outputAggregateID,
+            outputRenderIOProc,
+            clientData,
+            &outputIOProcID
+        )
+        guard createIOStatus == noErr, let outputIOProcID else {
+            AudioHardwareDestroyAggregateDevice(outputAggregateID)
+            throw DualDisplayAudioEngineError.ioProcCreationFailed(createIOStatus)
+        }
+
+        let startStatus = AudioDeviceStart(outputAggregateID, outputIOProcID)
+        guard startStatus == noErr else {
+            AudioDeviceDestroyIOProcID(outputAggregateID, outputIOProcID)
+            AudioHardwareDestroyAggregateDevice(outputAggregateID)
+            throw DualDisplayAudioEngineError.deviceStartFailed(startStatus)
+        }
+
+        let (settings, sessions, routings) = stateLock.withLock { state -> (
+            AudioSettings,
+            [AudioAppSession],
+            [String: ResolvedRouting]
+        ) in
+            state.isRunning = true
+            state.leftDevice = leftDevice
+            state.rightDevice = rightDevice
+            state.outputAggregateID = outputAggregateID
+            state.outputIOProcID = outputIOProcID
+            state.renderContext = renderContext
+            return (state.lastSettings, state.lastSessions, state.lastRoutings)
+        }
+
+        applyGlobalParameters(settings: settings, to: renderContext)
+        syncTapsLocked(settings: settings, sessions: sessions, appRoutings: routings)
+    }
+
+    /// すべての Tap・IOProc・Aggregate Device を停止して破棄する。
+    public func stop() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        stopLocked()
+    }
+
+    /// 設定・セッション一覧・アプリ別ルーティングを音切れなくエンジンへ反映する。
+    public func updateState(
+        settings: AudioSettings,
+        sessions: [AudioAppSession],
+        appRoutings: [String: ResolvedRouting]
+    ) {
+        let renderContext = stateLock.withLock { state -> RenderEngineContext? in
+            state.lastSettings = settings
+            state.lastSessions = sessions
+            state.lastRoutings = appRoutings
+            return state.renderContext
+        }
+
+        guard let renderContext else { return }
+        applyGlobalParameters(settings: settings, to: renderContext)
+
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        let stillRunning = stateLock.withLock { $0.isRunning }
+        guard stillRunning else { return }
+        syncTapsLocked(settings: settings, sessions: sessions, appRoutings: appRoutings)
+    }
+
+    /// 現在の左右出力ピークレベル（`0.0...1.0`）を返す。
+    public func currentMeterLevels() -> (left: Float, right: Float) {
+        meterPair.load()
+    }
+
+    // MARK: - 内部ライフサイクル制御（lifecycleLock 保持前提）
+
+    private func stopLocked() {
+        let snapshot = stateLock.withLock { state -> (
+            outputID: AudioDeviceID,
+            outputProcID: AudioDeviceIOProcID?,
+            appTaps: [TapHandle],
+            globalTap: TapHandle?
+        ) in
+            let result = (
+                state.outputAggregateID,
+                state.outputIOProcID,
+                Array(state.appTaps.values),
+                state.globalTap
+            )
+            state.isRunning = false
+            state.leftDevice = nil
+            state.rightDevice = nil
+            state.outputAggregateID = kAudioObjectUnknown
+            state.outputIOProcID = nil
+            state.appTaps.removeAll()
+            state.globalTap = nil
+            state.lastExcludedPIDObjects.removeAll()
+            return result
+        }
+
+        for tap in snapshot.appTaps {
+            destroyTapHandle(tap)
+        }
+        if let globalTap = snapshot.globalTap {
+            destroyTapHandle(globalTap)
+        }
+
+        if snapshot.outputID != kAudioObjectUnknown {
+            if let procID = snapshot.outputProcID {
+                AudioDeviceStop(snapshot.outputID, procID)
+                AudioDeviceDestroyIOProcID(snapshot.outputID, procID)
+            }
+            AudioHardwareDestroyAggregateDevice(snapshot.outputID)
+        }
+
+        stateLock.withLock { $0.renderContext = nil }
+        meterPair.reset()
+    }
+
+    private func applyGlobalParameters(settings: AudioSettings, to context: RenderEngineContext) {
+        let masterGain = AudioDSP.effectiveGain(volume: settings.masterVolume, muted: settings.masterMuted)
+        let leftGain = AudioDSP.effectiveGain(volume: settings.leftVolume, muted: settings.leftMuted)
+        let rightGain = AudioDSP.effectiveGain(volume: settings.rightVolume, muted: settings.rightMuted)
+
+        context.masterGainBits.store(masterGain.bitPattern, ordering: .relaxed)
+        context.leftDisplayGainBits.store(leftGain.bitPattern, ordering: .relaxed)
+        context.rightDisplayGainBits.store(rightGain.bitPattern, ordering: .relaxed)
+        context.stereoWidthBits.store(settings.stereoWidth.bitPattern, ordering: .relaxed)
+        context.balanceBits.store(settings.balance.bitPattern, ordering: .relaxed)
+        context.leftDelayMsBits.store(settings.leftDelayMs.bitPattern, ordering: .relaxed)
+        context.rightDelayMsBits.store(settings.rightDelayMs.bitPattern, ordering: .relaxed)
+        context.swapDisplays.store(settings.swapDisplays, ordering: .relaxed)
+    }
+
+    private func syncTapsLocked(
+        settings: AudioSettings,
+        sessions: [AudioAppSession],
+        appRoutings: [String: ResolvedRouting]
+    ) {
+        guard let renderContext = stateLock.withLock({ $0.renderContext }) else { return }
+
+        let activeSessionIDs = Set(sessions.map(\.id))
+        var currentAppTaps = stateLock.withLock { $0.appTaps }
+
+        // 終了したセッションまたはプロセス一覧が変わったセッションの Tap を破棄する。
+        var removedKeys: [String] = []
+        for (sessionID, handle) in currentAppTaps {
+            if !activeSessionIDs.contains(sessionID) {
+                removedKeys.append(sessionID)
+                continue
+            }
+            if let matchingSession = sessions.first(where: { $0.id == sessionID }),
+               matchingSession.processObjectIDs != handle.processObjectIDs {
+                removedKeys.append(sessionID)
+            }
+        }
+        for key in removedKeys {
+            if let handle = currentAppTaps.removeValue(forKey: key) {
+                renderContext.deactivateSlot(at: handle.slotIndex)
+                destroyTapHandle(handle)
+            }
+        }
+
+        // 既存セッションの音量・ミュート・ルーティングを更新し、新規セッションは Tap を生成する。
+        var usedSlots = Set(currentAppTaps.values.map(\.slotIndex))
+        for session in sessions {
+            let volume = settings.appVolumes[session.id] ?? 1.0
+            let muted = settings.appMuted[session.id] ?? false
+            let appGain = AudioDSP.effectiveGain(volume: volume, muted: muted)
+            let routing = appRoutings[session.id] ?? .stereo
+
+            if let existing = currentAppTaps[session.id] {
+                renderContext.updateSlotParameters(
+                    at: existing.slotIndex,
+                    gain: appGain,
+                    routing: routing
+                )
+            } else if let freeSlot = (1..<Self.maxSlots).first(where: { !usedSlots.contains($0) }),
+                      !session.processObjectIDs.isEmpty {
+                do {
+                    let slot = renderContext.slot(at: freeSlot)
+                    let handle = try createAppTapHandle(
+                        session: session,
+                        slotIndex: freeSlot,
+                        ringBuffer: slot.ringBuffer
+                    )
+                    let sampleRate = Self.readTapSampleRate(tapID: handle.tapID) ?? renderContext.outputSampleRate
+                    renderContext.activateSlot(
+                        at: freeSlot,
+                        gain: appGain,
+                        routing: routing,
+                        inputSampleRate: sampleRate
+                    )
+                    currentAppTaps[session.id] = handle
+                    usedSlots.insert(freeSlot)
+                } catch {
+                    // 個別 Tap 作成に失敗したプロセスはフォールバック Global Tap で拾う。
+                }
+            }
+        }
+
+        let updatedAppTaps = currentAppTaps
+        stateLock.withLock { $0.appTaps = updatedAppTaps }
+
+        // 音漏れ防止のフォールバック Global Tap を同期する（個別 Tap 済みと自プロセスを除外）。
+        var excludedObjects: [AudioObjectID] = []
+        for handle in currentAppTaps.values {
+            excludedObjects.append(contentsOf: handle.processObjectIDs)
+        }
+        if let selfObjID = Self.readSelfProcessObjectID(selfPID: selfPID) {
+            excludedObjects.append(selfObjID)
+        }
+        let sortedExcluded = Array(Set(excludedObjects)).sorted()
+
+        let currentGlobal = stateLock.withLock { $0.globalTap }
+        let lastExcluded = stateLock.withLock { $0.lastExcludedPIDObjects }
+        if currentGlobal == nil || sortedExcluded != lastExcluded {
+            if let oldGlobal = currentGlobal {
+                renderContext.deactivateSlot(at: Self.globalSlotIndex)
+                destroyTapHandle(oldGlobal)
+            }
+            if let newGlobal = try? createGlobalFallbackTapHandle(
+                excludedProcessObjectIDs: sortedExcluded,
+                ringBuffer: renderContext.slot(at: Self.globalSlotIndex).ringBuffer
+            ) {
+                let sampleRate = Self.readTapSampleRate(tapID: newGlobal.tapID) ?? renderContext.outputSampleRate
+                renderContext.activateSlot(
+                    at: Self.globalSlotIndex,
+                    gain: 1.0,
+                    routing: .stereo,
+                    inputSampleRate: sampleRate
+                )
+                stateLock.withLock {
+                    $0.globalTap = newGlobal
+                    $0.lastExcludedPIDObjects = sortedExcluded
+                }
+            } else {
+                stateLock.withLock {
+                    $0.globalTap = nil
+                    $0.lastExcludedPIDObjects = []
+                }
+            }
+        }
+    }
+
+    // MARK: - CoreAudio Aggregate Device / Process Tap 生成・破棄
+
+    private static func createOutputAggregateDevice(
+        leftDevice: AudioOutputDevice,
+        rightDevice: AudioOutputDevice
+    ) throws -> AudioDeviceID {
+        let subDevices: [[String: Any]] = [
+            [
+                kAudioSubDeviceUIDKey: leftDevice.uid,
+                kAudioSubDeviceDriftCompensationKey: 0
+            ],
+            [
+                kAudioSubDeviceUIDKey: rightDevice.uid,
+                kAudioSubDeviceDriftCompensationKey: 1
+            ]
+        ]
+
+        let description: [String: Any] = [
+            kAudioAggregateDeviceUIDKey: "com.audioctrl.aggregate.output.\(UUID().uuidString)",
+            kAudioAggregateDeviceNameKey: "AudioCTRL Dual Display Output",
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: true,
+            kAudioAggregateDeviceMainSubDeviceKey: leftDevice.uid,
+            kAudioAggregateDeviceClockDeviceKey: leftDevice.uid,
+            kAudioAggregateDeviceSubDeviceListKey: subDevices
+        ]
+
+        var aggregateID: AudioDeviceID = kAudioObjectUnknown
+        let status = AudioHardwareCreateAggregateDevice(description as CFDictionary, &aggregateID)
+        guard status == noErr, aggregateID != kAudioObjectUnknown else {
+            throw DualDisplayAudioEngineError.aggregateDeviceCreationFailed(status)
+        }
+        return aggregateID
+    }
+
+    private func createAppTapHandle(
+        session: AudioAppSession,
+        slotIndex: Int,
+        ringBuffer: LockFreeRingBuffer
+    ) throws -> TapHandle {
+        let tapDesc = CATapDescription(stereoMixdownOfProcesses: session.processObjectIDs)
+        tapDesc.name = "AudioCTRL Tap - \(session.displayName)"
+        tapDesc.isPrivate = true
+        tapDesc.muteBehavior = .mutedWhenTapped
+
+        return try buildTapHandle(
+            description: tapDesc,
+            namePrefix: "com.audioctrl.tap.\(session.id)",
+            slotIndex: slotIndex,
+            processObjectIDs: session.processObjectIDs,
+            ringBuffer: ringBuffer
+        )
+    }
+
+    private func createGlobalFallbackTapHandle(
+        excludedProcessObjectIDs: [AudioObjectID],
+        ringBuffer: LockFreeRingBuffer
+    ) throws -> TapHandle {
+        let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: excludedProcessObjectIDs)
+        tapDesc.name = "AudioCTRL Global Fallback Tap"
+        tapDesc.isPrivate = true
+        tapDesc.muteBehavior = .mutedWhenTapped
+
+        return try buildTapHandle(
+            description: tapDesc,
+            namePrefix: "com.audioctrl.tap.global",
+            slotIndex: Self.globalSlotIndex,
+            processObjectIDs: excludedProcessObjectIDs,
+            ringBuffer: ringBuffer
+        )
+    }
+
+    private func buildTapHandle(
+        description: CATapDescription,
+        namePrefix: String,
+        slotIndex: Int,
+        processObjectIDs: [AudioObjectID],
+        ringBuffer: LockFreeRingBuffer
+    ) throws -> TapHandle {
+        var tapID: AudioObjectID = kAudioObjectUnknown
+        let tapStatus = AudioHardwareCreateProcessTap(description, &tapID)
+        guard tapStatus == noErr, tapID != kAudioObjectUnknown else {
+            throw DualDisplayAudioEngineError.processTapCreationFailed(tapStatus)
+        }
+
+        let tapUID: String
+        do {
+            tapUID = try Self.readTapUID(tapID: tapID)
+        } catch {
+            AudioHardwareDestroyProcessTap(tapID)
+            throw error
+        }
+
+        let aggregateDesc: [String: Any] = [
+            kAudioAggregateDeviceUIDKey: "\(namePrefix).\(UUID().uuidString)",
+            kAudioAggregateDeviceNameKey: description.name,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [
+                [
+                    kAudioSubTapUIDKey: tapUID,
+                    kAudioSubTapDriftCompensationKey: 1
+                ]
+            ]
+        ]
+
+        var aggregateID: AudioDeviceID = kAudioObjectUnknown
+        let aggStatus = AudioHardwareCreateAggregateDevice(aggregateDesc as CFDictionary, &aggregateID)
+        guard aggStatus == noErr, aggregateID != kAudioObjectUnknown else {
+            AudioHardwareDestroyProcessTap(tapID)
+            throw DualDisplayAudioEngineError.aggregateDeviceCreationFailed(aggStatus)
+        }
+
+        ringBuffer.reset()
+        let inputContext = TapInputContext(
+            ringBuffer: ringBuffer,
+            maxFrameChunk: Self.maxFrameChunk
+        )
+        let clientData = Unmanaged.passUnretained(inputContext).toOpaque()
+
+        var ioProcID: AudioDeviceIOProcID?
+        let procStatus = AudioDeviceCreateIOProcID(
+            aggregateID,
+            tapInputIOProc,
+            clientData,
+            &ioProcID
+        )
+        guard procStatus == noErr, let ioProcID else {
+            AudioHardwareDestroyAggregateDevice(aggregateID)
+            AudioHardwareDestroyProcessTap(tapID)
+            throw DualDisplayAudioEngineError.ioProcCreationFailed(procStatus)
+        }
+
+        let startStatus = AudioDeviceStart(aggregateID, ioProcID)
+        guard startStatus == noErr else {
+            AudioDeviceDestroyIOProcID(aggregateID, ioProcID)
+            AudioHardwareDestroyAggregateDevice(aggregateID)
+            AudioHardwareDestroyProcessTap(tapID)
+            throw DualDisplayAudioEngineError.deviceStartFailed(startStatus)
+        }
+
+        return TapHandle(
+            tapID: tapID,
+            tapUID: tapUID,
+            aggregateDeviceID: aggregateID,
+            ioProcID: ioProcID,
+            inputContext: inputContext,
+            slotIndex: slotIndex,
+            processObjectIDs: processObjectIDs
+        )
+    }
+
+    private func destroyTapHandle(_ handle: TapHandle) {
+        AudioDeviceStop(handle.aggregateDeviceID, handle.ioProcID)
+        AudioDeviceDestroyIOProcID(handle.aggregateDeviceID, handle.ioProcID)
+        AudioHardwareDestroyAggregateDevice(handle.aggregateDeviceID)
+        AudioHardwareDestroyProcessTap(handle.tapID)
+    }
+
+    // MARK: - CoreAudio プロパティ読み取りヘルパー
+
+    private static func readTapUID(tapID: AudioObjectID) throws -> String {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: Unmanaged<CFString>?
+        var dataSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = AudioObjectGetPropertyData(tapID, &address, 0, nil, &dataSize, &value)
+        guard status == noErr, let cfString = value?.takeRetainedValue() else {
+            throw DualDisplayAudioEngineError.tapUIDUnavailable(status)
+        }
+        return cfString as String
+    }
+
+    private static func readTapSampleRate(tapID: AudioObjectID) -> Double? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var asbd = AudioStreamBasicDescription()
+        var dataSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard AudioObjectGetPropertyData(tapID, &address, 0, nil, &dataSize, &asbd) == noErr,
+              asbd.mSampleRate > 0.0 else {
+            return nil
+        }
+        return asbd.mSampleRate
+    }
+
+    private static func readNominalSampleRate(deviceID: AudioDeviceID) -> Double? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: Double = 0.0
+        var dataSize = UInt32(MemoryLayout<Double>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &value) == noErr,
+              value > 0.0 else {
+            return nil
+        }
+        return value
+    }
+
+    private static func readSelfProcessObjectID(selfPID: pid_t) -> AudioObjectID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &dataSize
+        ) == noErr, dataSize > 0 else {
+            return nil
+        }
+
+        let count = Int(dataSize) / MemoryLayout<AudioObjectID>.stride
+        var objectIDs = [AudioObjectID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &dataSize,
+            &objectIDs
+        ) == noErr else {
+            return nil
+        }
+
+        var pidAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyPID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        for objectID in objectIDs {
+            var pid: pid_t = 0
+            var pidSize = UInt32(MemoryLayout<pid_t>.size)
+            if AudioObjectGetPropertyData(objectID, &pidAddress, 0, nil, &pidSize, &pid) == noErr,
+               pid == selfPID {
+                return objectID
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - リアルタイム入力コンテキスト（Tap IOProc）
+
+/// 入力 Tap のコールバックから `LockFreeRingBuffer` へ書き込むリアルタイム安全コンテキスト。
+private final class TapInputContext: @unchecked Sendable {
+    let ringBuffer: LockFreeRingBuffer
+    let maxFrameChunk: Int
+    /// non-interleaved やモノラル入力をステレオインターリーブへ変換する事前確保済みバッファ。
+    let scratchInterleaved: UnsafeMutablePointer<Float>
+
+    init(ringBuffer: LockFreeRingBuffer, maxFrameChunk: Int) {
+        self.ringBuffer = ringBuffer
+        self.maxFrameChunk = maxFrameChunk
+        let capacity = maxFrameChunk * LockFreeRingBuffer.channelsPerFrame
+        self.scratchInterleaved = UnsafeMutablePointer<Float>.allocate(capacity: capacity)
+        self.scratchInterleaved.initialize(repeating: 0.0, count: capacity)
+    }
+
+    deinit {
+        scratchInterleaved.deinitialize(count: maxFrameChunk * LockFreeRingBuffer.channelsPerFrame)
+        scratchInterleaved.deallocate()
+    }
+}
+
+/// 入力 Tap 用 C 呼び出し規約 IOProc（ロック・ヒープ確保・ARC なし）。
+private let tapInputIOProc: AudioDeviceIOProc = {
+    _, _, inInputData, _, _, _, clientData in
+    guard let clientData else { return noErr }
+    let context = Unmanaged<TapInputContext>.fromOpaque(clientData).takeUnretainedValue()
+    let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
+    guard buffers.count > 0 else { return noErr }
+
+    if buffers.count == 1 && buffers[0].mNumberChannels == 2 {
+        guard let raw = buffers[0].mData else { return noErr }
+        let frameCount = Int(buffers[0].mDataByteSize) / (MemoryLayout<Float>.size * 2)
+        guard frameCount > 0 else { return noErr }
+        let ptr = raw.assumingMemoryBound(to: Float.self)
+        context.ringBuffer.write(from: ptr, frameCount: frameCount)
+        return noErr
+    }
+
+    // non-interleaved（2 バッファ以上）やモノラル入力を事前確保済みバッファでインターリーブステレオ化する。
+    let firstBuffer = buffers[0]
+    let channels0 = max(1, Int(firstBuffer.mNumberChannels))
+    let totalFrames = Int(firstBuffer.mDataByteSize) / (MemoryLayout<Float>.size * channels0)
+    guard totalFrames > 0 else { return noErr }
+
+    var offset = 0
+    while offset < totalFrames {
+        let chunk = min(context.maxFrameChunk, totalFrames - offset)
+        if buffers.count >= 2,
+           let leftRaw = buffers[0].mData,
+           let rightRaw = buffers[1].mData {
+            let leftPtr = leftRaw.assumingMemoryBound(to: Float.self).advanced(by: offset)
+            let rightPtr = rightRaw.assumingMemoryBound(to: Float.self).advanced(by: offset)
+            for i in 0..<chunk {
+                let dstIdx = i * 2
+                context.scratchInterleaved[dstIdx] = leftPtr[i]
+                context.scratchInterleaved[dstIdx + 1] = rightPtr[i]
+            }
+        } else if let monoRaw = buffers[0].mData {
+            let monoPtr = monoRaw.assumingMemoryBound(to: Float.self)
+            for i in 0..<chunk {
+                let srcIdx = (offset + i) * channels0
+                let sample = monoPtr[srcIdx]
+                let dstIdx = i * 2
+                context.scratchInterleaved[dstIdx] = sample
+                context.scratchInterleaved[dstIdx + 1] = sample
+            }
+        }
+        context.ringBuffer.write(from: context.scratchInterleaved, frameCount: chunk)
+        offset += chunk
+    }
+
+    return noErr
+}
+
+// MARK: - リアルタイム出力レンダリングコンテキスト（Output IOProc）
+
+/// 1つの Tap スロットに対応するリングバッファと状態。
+private final class TapSlotState: @unchecked Sendable {
+    /// 48kHz で約 340ms 分のリングバッファ容量。
+    static let ringCapacityFrames = 16_384
+
+    let ringBuffer = LockFreeRingBuffer(capacityFrames: ringCapacityFrames)
+    let isActive = Atomic<Bool>(false)
+    let gainBits = Atomic<UInt32>(Float(1.0).bitPattern)
+    /// `0 = .stereo`, `1 = .leftOnly`, `2 = .rightOnly`
+    let routingRaw = Atomic<UInt32>(0)
+    let inputSampleRateBits = Atomic<UInt64>(Double(48_000.0).bitPattern)
+
+    // 以下は出力 IOProc スレッド専用の線形補間リサンプリング状態。
+    var resamplePhase: Double = 0.0
+
+    func resetResampler() {
+        resamplePhase = 0.0
+    }
+}
+
+/// 左右ピークレベルをリアルタイムスレッドと UI スレッド間でロックフリーに共有するペア。
+private final class AtomicMeterPair: @unchecked Sendable {
+    private let leftBits = Atomic<UInt32>(Float(0.0).bitPattern)
+    private let rightBits = Atomic<UInt32>(Float(0.0).bitPattern)
+
+    func store(left: Float, right: Float) {
+        leftBits.store(left.bitPattern, ordering: .relaxed)
+        rightBits.store(right.bitPattern, ordering: .relaxed)
+    }
+
+    func load() -> (left: Float, right: Float) {
+        let left = Float(bitPattern: leftBits.load(ordering: .relaxed))
+        let right = Float(bitPattern: rightBits.load(ordering: .relaxed))
+        return (left, right)
+    }
+
+    func reset() {
+        leftBits.store(Float(0.0).bitPattern, ordering: .releasing)
+        rightBits.store(Float(0.0).bitPattern, ordering: .releasing)
+    }
+}
+
+/// 出力 Aggregate Device の IOProc が参照するロックフリー・ヒープ確保なしのレンダリングコンテキスト。
+private final class RenderEngineContext: @unchecked Sendable {
+    let maxSlots: Int
+    let maxFrameChunk: Int
+    let outputSampleRate: Double
+    let slots: [TapSlotState]
+
+    let masterGainBits = Atomic<UInt32>(Float(0.7).bitPattern)
+    let leftDisplayGainBits = Atomic<UInt32>(Float(0.7).bitPattern)
+    let rightDisplayGainBits = Atomic<UInt32>(Float(0.7).bitPattern)
+    let stereoWidthBits = Atomic<UInt64>(Double(1.0).bitPattern)
+    let balanceBits = Atomic<UInt64>(Double(0.0).bitPattern)
+    let leftDelayMsBits = Atomic<UInt64>(Double(0.0).bitPattern)
+    let rightDelayMsBits = Atomic<UInt64>(Double(0.0).bitPattern)
+    let swapDisplays = Atomic<Bool>(false)
+
+    let meterPair: AtomicMeterPair
+
+    // 出力 IOProc スレッド専用の事前確保済みスクラッチバッファとディレイライン。
+    let readScratch: UnsafeMutablePointer<Float>
+    let mixCh0: UnsafeMutablePointer<Float>
+    let mixCh1: UnsafeMutablePointer<Float>
+    let mixCh2: UnsafeMutablePointer<Float>
+    let mixCh3: UnsafeMutablePointer<Float>
+
+    var delayCh0: DelayLine
+    var delayCh1: DelayLine
+    var delayCh2: DelayLine
+    var delayCh3: DelayLine
+
+    init(
+        maxSlots: Int,
+        maxFrameChunk: Int,
+        outputSampleRate: Double,
+        meterPair: AtomicMeterPair
+    ) {
+        self.maxSlots = maxSlots
+        self.maxFrameChunk = maxFrameChunk
+        self.outputSampleRate = outputSampleRate
+        self.meterPair = meterPair
+        self.slots = (0..<maxSlots).map { _ in TapSlotState() }
+
+        // リサンプリング時のオーバーリード余裕を含めて確保する。
+        let readCapacity = maxFrameChunk * 4 * LockFreeRingBuffer.channelsPerFrame
+        self.readScratch = UnsafeMutablePointer<Float>.allocate(capacity: readCapacity)
+        self.readScratch.initialize(repeating: 0.0, count: readCapacity)
+
+        self.mixCh0 = UnsafeMutablePointer<Float>.allocate(capacity: maxFrameChunk)
+        self.mixCh1 = UnsafeMutablePointer<Float>.allocate(capacity: maxFrameChunk)
+        self.mixCh2 = UnsafeMutablePointer<Float>.allocate(capacity: maxFrameChunk)
+        self.mixCh3 = UnsafeMutablePointer<Float>.allocate(capacity: maxFrameChunk)
+        self.mixCh0.initialize(repeating: 0.0, count: maxFrameChunk)
+        self.mixCh1.initialize(repeating: 0.0, count: maxFrameChunk)
+        self.mixCh2.initialize(repeating: 0.0, count: maxFrameChunk)
+        self.mixCh3.initialize(repeating: 0.0, count: maxFrameChunk)
+
+        self.delayCh0 = DelayLine(sampleRate: outputSampleRate)
+        self.delayCh1 = DelayLine(sampleRate: outputSampleRate)
+        self.delayCh2 = DelayLine(sampleRate: outputSampleRate)
+        self.delayCh3 = DelayLine(sampleRate: outputSampleRate)
+    }
+
+    deinit {
+        let readCapacity = maxFrameChunk * 4 * LockFreeRingBuffer.channelsPerFrame
+        readScratch.deinitialize(count: readCapacity)
+        readScratch.deallocate()
+
+        mixCh0.deinitialize(count: maxFrameChunk)
+        mixCh1.deinitialize(count: maxFrameChunk)
+        mixCh2.deinitialize(count: maxFrameChunk)
+        mixCh3.deinitialize(count: maxFrameChunk)
+        mixCh0.deallocate()
+        mixCh1.deallocate()
+        mixCh2.deallocate()
+        mixCh3.deallocate()
+    }
+
+    func slot(at index: Int) -> TapSlotState {
+        slots[index]
+    }
+
+    func activateSlot(
+        at index: Int,
+        gain: Float,
+        routing: ResolvedRouting,
+        inputSampleRate: Double
+    ) {
+        let slot = slots[index]
+        slot.resetResampler()
+        slot.gainBits.store(gain.bitPattern, ordering: .relaxed)
+        slot.routingRaw.store(Self.encodeRouting(routing), ordering: .relaxed)
+        slot.inputSampleRateBits.store(inputSampleRate.bitPattern, ordering: .relaxed)
+        slot.isActive.store(true, ordering: .releasing)
+    }
+
+    func updateSlotParameters(at index: Int, gain: Float, routing: ResolvedRouting) {
+        let slot = slots[index]
+        slot.gainBits.store(gain.bitPattern, ordering: .relaxed)
+        slot.routingRaw.store(Self.encodeRouting(routing), ordering: .relaxed)
+    }
+
+    func deactivateSlot(at index: Int) {
+        let slot = slots[index]
+        slot.isActive.store(false, ordering: .releasing)
+        slot.ringBuffer.reset()
+    }
+
+    static func encodeRouting(_ routing: ResolvedRouting) -> UInt32 {
+        switch routing {
+        case .stereo: return 0
+        case .leftOnly: return 1
+        case .rightOnly: return 2
+        }
+    }
+
+    static func decodeRouting(_ raw: UInt32) -> ResolvedRouting {
+        switch raw {
+        case 1: return .leftOnly
+        case 2: return .rightOnly
+        default: return .stereo
+        }
+    }
+}
+
+/// 出力 4ch Aggregate Device 用 C 呼び出し規約 IOProc（ロック・ヒープ確保・ARC なし）。
+private let outputRenderIOProc: AudioDeviceIOProc = {
+    _, _, _, _, outOutputData, _, clientData in
+    guard let clientData else { return noErr }
+    let context = Unmanaged<RenderEngineContext>.fromOpaque(clientData).takeUnretainedValue()
+    let buffers = UnsafeMutableAudioBufferListPointer(outOutputData)
+    guard buffers.count > 0 else { return noErr }
+
+    let firstBuffer = buffers[0]
+    let channelsFirst = max(1, Int(firstBuffer.mNumberChannels))
+    let totalFrames = Int(firstBuffer.mDataByteSize) / (MemoryLayout<Float>.size * channelsFirst)
+    guard totalFrames > 0 else { return noErr }
+
+    let masterGain = Float(bitPattern: context.masterGainBits.load(ordering: .relaxed))
+    let leftDisplayGain = Float(bitPattern: context.leftDisplayGainBits.load(ordering: .relaxed))
+    let rightDisplayGain = Float(bitPattern: context.rightDisplayGainBits.load(ordering: .relaxed))
+    let stereoWidth = Double(bitPattern: context.stereoWidthBits.load(ordering: .relaxed))
+    let balance = Double(bitPattern: context.balanceBits.load(ordering: .relaxed))
+    let leftDelayMs = Double(bitPattern: context.leftDelayMsBits.load(ordering: .relaxed))
+    let rightDelayMs = Double(bitPattern: context.rightDelayMsBits.load(ordering: .relaxed))
+    let swap = context.swapDisplays.load(ordering: .relaxed)
+
+    if context.delayCh0.delayMs != leftDelayMs {
+        context.delayCh0.setDelay(ms: leftDelayMs)
+        context.delayCh1.setDelay(ms: leftDelayMs)
+    }
+    if context.delayCh2.delayMs != rightDelayMs {
+        context.delayCh2.setDelay(ms: rightDelayMs)
+        context.delayCh3.setDelay(ms: rightDelayMs)
+    }
+
+    var peakLeft: Float = 0.0
+    var peakRight: Float = 0.0
+
+    var offset = 0
+    while offset < totalFrames {
+        let chunkFrames = min(context.maxFrameChunk, totalFrames - offset)
+
+        for i in 0..<chunkFrames {
+            context.mixCh0[i] = 0.0
+            context.mixCh1[i] = 0.0
+            context.mixCh2[i] = 0.0
+            context.mixCh3[i] = 0.0
+        }
+
+        // アクティブな全 Tap スロットを読み出し、リサンプリング・ルーティング・ミキシングを行う。
+        for slotIndex in 0..<context.maxSlots {
+            let slot = context.slots[slotIndex]
+            guard slot.isActive.load(ordering: .acquiring) else { continue }
+
+            let appGain = Float(bitPattern: slot.gainBits.load(ordering: .relaxed))
+            let routing = RenderEngineContext.decodeRouting(slot.routingRaw.load(ordering: .relaxed))
+            let inSampleRate = Double(bitPattern: slot.inputSampleRateBits.load(ordering: .relaxed))
+
+            let needsResample = abs(inSampleRate - context.outputSampleRate) > 1.0 && inSampleRate > 0.0
+            if !needsResample {
+                slot.ringBuffer.read(into: context.readScratch, frameCount: chunkFrames)
+                for i in 0..<chunkFrames {
+                    let inL = context.readScratch[i * 2] * appGain
+                    let inR = context.readScratch[i * 2 + 1] * appGain
+                    let routed = AudioDSP.routeAndMix(
+                        left: inL,
+                        right: inR,
+                        routing: routing,
+                        stereoWidth: stereoWidth,
+                        balance: balance
+                    )
+                    context.mixCh0[i] += routed.ch0
+                    context.mixCh1[i] += routed.ch1
+                    context.mixCh2[i] += routed.ch2
+                    context.mixCh3[i] += routed.ch3
+                }
+            } else {
+                // 入力と出力のサンプルレートが異なる場合は線形補間リサンプリングを行う。
+                let ratio = inSampleRate / context.outputSampleRate
+                let endPhase = slot.resamplePhase + Double(chunkFrames) * ratio
+                let maxReadable = context.maxFrameChunk * 4
+                let framesToConsume = min(maxReadable, max(0, Int(floor(endPhase))))
+
+                if framesToConsume > 0 {
+                    slot.ringBuffer.read(into: context.readScratch, frameCount: framesToConsume)
+                }
+
+                for i in 0..<chunkFrames {
+                    let pos = slot.resamplePhase + Double(i) * ratio
+                    let idx0 = Int(floor(pos))
+                    let frac = Float(pos - Double(idx0))
+
+                    let s0L: Float
+                    let s0R: Float
+                    let s1L: Float
+                    let s1R: Float
+
+                    if framesToConsume > 0 {
+                        let clamped0 = min(max(0, idx0), framesToConsume - 1)
+                        let clamped1 = min(clamped0 + 1, framesToConsume - 1)
+                        s0L = context.readScratch[clamped0 * 2]
+                        s0R = context.readScratch[clamped0 * 2 + 1]
+                        s1L = context.readScratch[clamped1 * 2]
+                        s1R = context.readScratch[clamped1 * 2 + 1]
+                    } else {
+                        s0L = 0.0
+                        s0R = 0.0
+                        s1L = 0.0
+                        s1R = 0.0
+                    }
+
+                    let inL = (s0L + (s1L - s0L) * frac) * appGain
+                    let inR = (s0R + (s1R - s0R) * frac) * appGain
+                    let routed = AudioDSP.routeAndMix(
+                        left: inL,
+                        right: inR,
+                        routing: routing,
+                        stereoWidth: stereoWidth,
+                        balance: balance
+                    )
+                    context.mixCh0[i] += routed.ch0
+                    context.mixCh1[i] += routed.ch1
+                    context.mixCh2[i] += routed.ch2
+                    context.mixCh3[i] += routed.ch3
+                }
+
+                slot.resamplePhase = endPhase - Double(framesToConsume)
+            }
+        }
+
+        // マスター/左右ゲイン、ディレイライン、ソフトリミッターを適用して 4ch 出力へ書き込む。
+        let leftScale = masterGain * leftDisplayGain
+        let rightScale = masterGain * rightDisplayGain
+
+        for i in 0..<chunkFrames {
+            let outFrame = offset + i
+            let raw0 = context.mixCh0[i] * leftScale
+            let raw1 = context.mixCh1[i] * leftScale
+            let raw2 = context.mixCh2[i] * rightScale
+            let raw3 = context.mixCh3[i] * rightScale
+
+            let lim0 = AudioDSP.softLimit(context.delayCh0.process(raw0))
+            let lim1 = AudioDSP.softLimit(context.delayCh1.process(raw1))
+            let lim2 = AudioDSP.softLimit(context.delayCh2.process(raw2))
+            let lim3 = AudioDSP.softLimit(context.delayCh3.process(raw3))
+
+            let outCh0 = swap ? lim2 : lim0
+            let outCh1 = swap ? lim3 : lim1
+            let outCh2 = swap ? lim0 : lim2
+            let outCh3 = swap ? lim1 : lim3
+
+            peakLeft = max(peakLeft, abs(outCh0), abs(outCh1))
+            peakRight = max(peakRight, abs(outCh2), abs(outCh3))
+
+            writeQuadFrame(
+                buffers: buffers,
+                frameIndex: outFrame,
+                ch0: outCh0,
+                ch1: outCh1,
+                ch2: outCh2,
+                ch3: outCh3
+            )
+        }
+
+        offset += chunkFrames
+    }
+
+    context.meterPair.store(left: peakLeft, right: peakRight)
+    return noErr
+}
+
+/// `AudioBufferList` のバッファレイアウト（4ch interleaved / 2x2ch / 4x1ch）に応じて 4ch サンプルを書き込む。
+@inline(__always)
+private func writeQuadFrame(
+    buffers: UnsafeMutableAudioBufferListPointer,
+    frameIndex: Int,
+    ch0: Float,
+    ch1: Float,
+    ch2: Float,
+    ch3: Float
+) {
+    if buffers.count == 1 {
+        guard let raw = buffers[0].mData else { return }
+        let ptr = raw.assumingMemoryBound(to: Float.self)
+        let channels = Int(buffers[0].mNumberChannels)
+        let base = frameIndex * channels
+        if channels >= 4 {
+            ptr[base] = ch0
+            ptr[base + 1] = ch1
+            ptr[base + 2] = ch2
+            ptr[base + 3] = ch3
+        } else if channels >= 2 {
+            ptr[base] = ch0
+            ptr[base + 1] = ch1
+        }
+    } else if buffers.count == 2 {
+        if let raw0 = buffers[0].mData, Int(buffers[0].mNumberChannels) >= 2 {
+            let ptr0 = raw0.assumingMemoryBound(to: Float.self)
+            let base = frameIndex * Int(buffers[0].mNumberChannels)
+            ptr0[base] = ch0
+            ptr0[base + 1] = ch1
+        }
+        if let raw1 = buffers[1].mData, Int(buffers[1].mNumberChannels) >= 2 {
+            let ptr1 = raw1.assumingMemoryBound(to: Float.self)
+            let base = frameIndex * Int(buffers[1].mNumberChannels)
+            ptr1[base] = ch2
+            ptr1[base + 1] = ch3
+        }
+    } else if buffers.count >= 4 {
+        if let p0 = buffers[0].mData { p0.assumingMemoryBound(to: Float.self)[frameIndex] = ch0 }
+        if let p1 = buffers[1].mData { p1.assumingMemoryBound(to: Float.self)[frameIndex] = ch1 }
+        if let p2 = buffers[2].mData { p2.assumingMemoryBound(to: Float.self)[frameIndex] = ch2 }
+        if let p3 = buffers[3].mData { p3.assumingMemoryBound(to: Float.self)[frameIndex] = ch3 }
+    }
+}

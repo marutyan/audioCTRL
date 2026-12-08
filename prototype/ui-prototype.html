@@ -1,0 +1,1921 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>audioCTRL — macOS 26 (Tahoe) Liquid Glass UI 試作</title>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif;
+      --accent: #0a84ff;
+      --accent-soft: rgba(10, 132, 255, 0.24);
+      --green: #30d158;
+      --amber: #ff9f0a;
+      --red: #ff453a;
+
+      /* Dark Wallpaper Theme (Default) */
+      --text-primary: rgba(255, 255, 255, 0.94);
+      --text-secondary: rgba(255, 255, 255, 0.66);
+      --text-tertiary: rgba(255, 255, 255, 0.44);
+
+      --glass-bg: rgba(28, 32, 42, 0.56);
+      --glass-bg-elevated: rgba(36, 40, 52, 0.62);
+      --glass-card-bg: rgba(255, 255, 255, 0.08);
+      --glass-card-hover: rgba(255, 255, 255, 0.12);
+      --glass-control-bg: rgba(255, 255, 255, 0.12);
+      --glass-track-bg: rgba(255, 255, 255, 0.16);
+      --glass-border: rgba(255, 255, 255, 0.22);
+      --glass-highlight-top: rgba(255, 255, 255, 0.42);
+      --glass-shadow: 0 28px 70px rgba(0, 0, 0, 0.48), 0 4px 16px rgba(0, 0, 0, 0.28);
+      --menubar-bg: rgba(20, 22, 30, 0.44);
+      --pill-active-bg: rgba(255, 255, 255, 0.22);
+      --hud-bg: rgba(28, 32, 42, 0.66);
+      --select-bg: rgba(255, 255, 255, 0.13);
+      --select-option-bg: #222632;
+    }
+
+    body[data-wallpaper="light"] {
+      --text-primary: rgba(18, 20, 26, 0.92);
+      --text-secondary: rgba(18, 20, 26, 0.62);
+      --text-tertiary: rgba(18, 20, 26, 0.44);
+
+      --glass-bg: rgba(245, 247, 252, 0.60);
+      --glass-bg-elevated: rgba(250, 251, 255, 0.68);
+      --glass-card-bg: rgba(255, 255, 255, 0.44);
+      --glass-card-hover: rgba(255, 255, 255, 0.62);
+      --glass-control-bg: rgba(0, 0, 0, 0.06);
+      --glass-track-bg: rgba(0, 0, 0, 0.12);
+      --glass-border: rgba(255, 255, 255, 0.72);
+      --glass-highlight-top: rgba(255, 255, 255, 0.92);
+      --glass-shadow: 0 24px 64px rgba(15, 25, 45, 0.18), 0 4px 14px rgba(15, 25, 45, 0.08);
+      --menubar-bg: rgba(255, 255, 255, 0.48);
+      --pill-active-bg: rgba(255, 255, 255, 0.84);
+      --hud-bg: rgba(248, 250, 255, 0.74);
+      --select-bg: rgba(255, 255, 255, 0.65);
+      --select-option-bg: #f3f5fa;
+      --accent: #007aff;
+      --accent-soft: rgba(0, 122, 255, 0.18);
+    }
+
+    body[data-wallpaper="color"] {
+      --text-primary: rgba(255, 255, 255, 0.95);
+      --text-secondary: rgba(255, 255, 255, 0.72);
+      --text-tertiary: rgba(255, 255, 255, 0.48);
+
+      --glass-bg: rgba(34, 24, 56, 0.48);
+      --glass-bg-elevated: rgba(42, 30, 68, 0.56);
+      --glass-card-bg: rgba(255, 255, 255, 0.10);
+      --glass-card-hover: rgba(255, 255, 255, 0.15);
+      --glass-control-bg: rgba(255, 255, 255, 0.14);
+      --glass-track-bg: rgba(255, 255, 255, 0.20);
+      --glass-border: rgba(255, 255, 255, 0.28);
+      --glass-highlight-top: rgba(255, 255, 255, 0.52);
+      --glass-shadow: 0 28px 70px rgba(18, 6, 40, 0.45), 0 4px 16px rgba(18, 6, 40, 0.25);
+      --menubar-bg: rgba(28, 18, 46, 0.36);
+      --pill-active-bg: rgba(255, 255, 255, 0.24);
+      --hud-bg: rgba(38, 26, 62, 0.62);
+      --select-bg: rgba(255, 255, 255, 0.15);
+      --select-option-bg: #2d1f48;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      font-family: var(--font-sans);
+      color: var(--text-primary);
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* ==================== 壁紙レイヤー ==================== */
+    .wallpaper {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      transition: background 0.6s ease;
+    }
+
+    /* ダーク壁紙: Tahoe 風の深い藍・翡翠のオーブ */
+    body[data-wallpaper="dark"] .wallpaper {
+      background:
+        radial-gradient(circle at 18% 24%, rgba(42, 118, 210, 0.55) 0%, transparent 48%),
+        radial-gradient(circle at 82% 20%, rgba(28, 175, 165, 0.42) 0%, transparent 45%),
+        radial-gradient(circle at 65% 82%, rgba(98, 66, 200, 0.45) 0%, transparent 50%),
+        radial-gradient(circle at 25% 78%, rgba(16, 84, 130, 0.50) 0%, transparent 46%),
+        linear-gradient(145deg, #090e1a 0%, #101b2d 50%, #0b1120 100%);
+    }
+
+    /* ライト壁紙: Tahoe 風の柔らかな朝霧・空・珊瑚のグラデーション */
+    body[data-wallpaper="light"] .wallpaper {
+      background:
+        radial-gradient(circle at 20% 22%, rgba(112, 188, 255, 0.68) 0%, transparent 48%),
+        radial-gradient(circle at 82% 26%, rgba(255, 184, 152, 0.62) 0%, transparent 45%),
+        radial-gradient(circle at 68% 82%, rgba(145, 224, 212, 0.64) 0%, transparent 50%),
+        radial-gradient(circle at 26% 78%, rgba(196, 176, 255, 0.52) 0%, transparent 48%),
+        linear-gradient(145deg, #dfeaf8 0%, #eef3fb 50%, #e4ecf8 100%);
+    }
+
+    /* カラー壁紙: 鮮やかな macOS グラデーション */
+    body[data-wallpaper="color"] .wallpaper {
+      background:
+        radial-gradient(circle at 16% 24%, rgba(255, 96, 148, 0.82) 0%, transparent 46%),
+        radial-gradient(circle at 84% 18%, rgba(56, 189, 248, 0.78) 0%, transparent 46%),
+        radial-gradient(circle at 72% 80%, rgba(250, 176, 56, 0.72) 0%, transparent 48%),
+        radial-gradient(circle at 24% 82%, rgba(139, 92, 246, 0.80) 0%, transparent 50%),
+        linear-gradient(135deg, #1f1242 0%, #3d1d66 48%, #1c3a6e 100%);
+    }
+
+    /* ガラスの質感を確かめやすくする背景の幾何学光彩 */
+    .wallpaper-orbs {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(2px);
+      opacity: 0.45;
+      transition: transform 0.8s ease, opacity 0.5s ease;
+    }
+    .orb-1 {
+      width: 340px;
+      height: 340px;
+      right: 110px;
+      top: 90px;
+      background: radial-gradient(circle, rgba(255,255,255,0.28), rgba(10,132,255,0.12) 60%, transparent 72%);
+    }
+    .orb-2 {
+      width: 260px;
+      height: 260px;
+      right: 30px;
+      top: 340px;
+      background: radial-gradient(circle, rgba(48,209,88,0.26), rgba(94,92,230,0.14) 60%, transparent 72%);
+    }
+
+    /* ==================== macOS メニューバー ==================== */
+    .menubar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 30px;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      background: var(--menubar-bg);
+      backdrop-filter: blur(36px) saturate(180%);
+      -webkit-backdrop-filter: blur(36px) saturate(180%);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .menubar-left, .menubar-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .apple-logo {
+      display: flex;
+      align-items: center;
+      opacity: 0.92;
+    }
+
+    .menu-item {
+      opacity: 0.88;
+      cursor: default;
+    }
+    .menu-item.bold {
+      font-weight: 700;
+      opacity: 1;
+    }
+
+    .menubar-status-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 9px;
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+    .menubar-status-btn:hover,
+    .menubar-status-btn.active {
+      background: var(--glass-control-bg);
+      border-color: var(--glass-border);
+    }
+
+    .menubar-pill-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+    .menubar-status-btn.bypassed .menubar-pill-dot {
+      background: var(--amber);
+      box-shadow: 0 0 8px var(--amber);
+    }
+
+    .menubar-clock {
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.9;
+    }
+
+    /* ==================== デスクトップ背景シミュレーション（左右画面表示） ==================== */
+    .desktop-stage {
+      position: fixed;
+      inset: 30px 0 0 0;
+      z-index: 1;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      pointer-events: none;
+    }
+
+    .screen-zone {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      padding: 28px;
+      transition: background 0.35s ease;
+    }
+    .screen-zone.left {
+      border-right: 1px dashed rgba(255, 255, 255, 0.10);
+    }
+    body[data-wallpaper="light"] .screen-zone.left {
+      border-right-color: rgba(0, 0, 0, 0.08);
+    }
+    .screen-zone.is-active {
+      background: radial-gradient(circle at 50% 50%, rgba(10, 132, 255, 0.11), transparent 70%);
+    }
+
+    .screen-zone-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      align-self: flex-start;
+      padding: 6px 12px;
+      border-radius: 9999px;
+      background: var(--glass-bg);
+      backdrop-filter: blur(24px) saturate(160%);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      border: 1px solid var(--glass-border);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      opacity: 0.85;
+    }
+    .screen-zone.is-active .screen-zone-label {
+      color: var(--text-primary);
+      border-color: rgba(10, 132, 255, 0.55);
+      box-shadow: 0 0 0 1px rgba(10, 132, 255, 0.25);
+    }
+
+    /* ==================== 上部デモコントロールバー ==================== */
+    .demo-bar {
+      position: fixed;
+      top: 44px;
+      left: 20px;
+      z-index: 40;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      max-width: calc(100vw - 440px);
+      padding: 8px 12px;
+      border-radius: 20px;
+      background: var(--glass-bg);
+      backdrop-filter: blur(40px) saturate(190%);
+      -webkit-backdrop-filter: blur(40px) saturate(190%);
+      border: 1px solid var(--glass-border);
+      box-shadow: inset 0 1px 0 0 var(--glass-highlight-top), var(--glass-shadow);
+    }
+
+    .demo-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .demo-divider {
+      width: 1px;
+      height: 20px;
+      background: var(--glass-border);
+      margin: 0 2px;
+    }
+    .demo-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-right: 2px;
+      white-space: nowrap;
+    }
+
+    .glass-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 11px;
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      background: var(--glass-control-bg);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      white-space: nowrap;
+    }
+    .glass-pill-btn:hover {
+      background: var(--glass-card-hover);
+      border-color: var(--glass-border);
+    }
+    .glass-pill-btn:active {
+      transform: scale(0.96);
+    }
+    .glass-pill-btn.active {
+      background: var(--pill-active-bg);
+      border-color: var(--glass-highlight-top);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+      font-weight: 600;
+    }
+
+    /* ==================== ポップオーバー本体 (Liquid Glass) ==================== */
+    .popover-anchor {
+      position: fixed;
+      top: 40px;
+      right: 16px;
+      z-index: 45;
+      width: 396px;
+      max-height: calc(100vh - 58px);
+      display: flex;
+      flex-direction: column;
+      transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1);
+      transform-origin: top right;
+    }
+    .popover-anchor.hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(0.95) translateY(-8px);
+    }
+
+    .popover-glass {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 58px);
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 16px;
+      border-radius: 24px;
+      background: var(--glass-bg-elevated);
+      backdrop-filter: blur(48px) saturate(200%);
+      -webkit-backdrop-filter: blur(48px) saturate(200%);
+      border: 1px solid var(--glass-border);
+      box-shadow:
+        inset 0 1px 0 0 var(--glass-highlight-top),
+        inset 0 0 0 0.5px rgba(255, 255, 255, 0.12),
+        var(--glass-shadow);
+      scrollbar-width: thin;
+      scrollbar-color: var(--glass-border) transparent;
+    }
+
+    /* ヘッダー */
+    .popover-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(145deg, rgba(10, 132, 255, 0.85), rgba(48, 209, 88, 0.72));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.45), 0 4px 12px rgba(10, 132, 255, 0.30);
+      color: #fff;
+    }
+    .brand-name {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .status-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 9999px;
+      border: 1px solid rgba(48, 209, 88, 0.40);
+      background: rgba(48, 209, 88, 0.16);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .status-toggle .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+    .status-toggle.bypassed {
+      border-color: rgba(255, 159, 10, 0.50);
+      background: rgba(255, 159, 10, 0.18);
+    }
+    .status-toggle.bypassed .dot {
+      background: var(--amber);
+      box-shadow: 0 0 8px var(--amber);
+    }
+
+    .icon-circle-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-control-bg);
+      color: var(--text-primary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .icon-circle-btn:hover {
+      background: var(--glass-card-hover);
+      transform: scale(1.04);
+    }
+    .icon-circle-btn.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: rgba(255, 255, 255, 0.45);
+    }
+
+    /* バイパス待機バナー */
+    .bypass-banner {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      margin-bottom: 12px;
+      border-radius: 14px;
+      background: rgba(255, 159, 10, 0.18);
+      border: 1px solid rgba(255, 159, 10, 0.42);
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--text-primary);
+    }
+    .popover-glass.is-bypassed .bypass-banner {
+      display: flex;
+    }
+    .popover-glass.is-bypassed .control-surface {
+      opacity: 0.48;
+      filter: grayscale(0.35);
+      transition: opacity 0.25s ease, filter 0.25s ease;
+    }
+
+    /* セグメントコントロール */
+    .segmented-control {
+      position: relative;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      padding: 3px;
+      border-radius: 9999px;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      margin-bottom: 12px;
+    }
+    .segmented-thumb {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: calc(50% - 3px);
+      height: calc(100% - 6px);
+      border-radius: 9999px;
+      background: var(--pill-active-bg);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 2px 8px rgba(0, 0, 0, 0.16);
+      transition: transform 0.26s cubic-bezier(0.25, 0.9, 0.3, 1);
+      pointer-events: none;
+    }
+    .segmented-control[data-mode="linked"] .segmented-thumb {
+      transform: translateX(100%);
+    }
+    .seg-btn {
+      position: relative;
+      z-index: 1;
+      padding: 6px 10px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 0.2s ease;
+    }
+    .seg-btn.active {
+      color: var(--text-primary);
+    }
+
+    /* 画面連動フォーカス切替バー（画面連動モード時のみ強調） */
+    .focus-sim-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 10px;
+      margin-bottom: 10px;
+      border-radius: 14px;
+      background: var(--glass-card-bg);
+      border: 1px solid var(--glass-border);
+      font-size: 11px;
+    }
+    .focus-sim-bar.visible {
+      display: flex;
+    }
+    .focus-sim-pills {
+      display: flex;
+      gap: 4px;
+    }
+    .focus-pill {
+      padding: 3px 8px;
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .focus-pill.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+
+    /* 左右ディスプレイカード */
+    .display-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .display-card {
+      position: relative;
+      padding: 12px;
+      border-radius: 18px;
+      background: var(--glass-card-bg);
+      border: 1px solid var(--glass-border);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      transition: all 0.22s ease;
+      overflow: hidden;
+    }
+    .display-card.clickable {
+      cursor: pointer;
+    }
+    .display-card.clickable:hover {
+      background: var(--glass-card-hover);
+    }
+    .display-card.active-focus {
+      border-color: rgba(10, 132, 255, 0.85);
+      background: linear-gradient(160deg, rgba(10, 132, 255, 0.22), var(--glass-card-bg));
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.45),
+        0 0 0 1px rgba(10, 132, 255, 0.35),
+        0 10px 24px rgba(10, 132, 255, 0.20);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .card-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .side-badge {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+    }
+    .display-card.active-focus .side-badge {
+      background: var(--accent);
+      color: #fff;
+      border-color: transparent;
+    }
+    .card-name {
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .card-sub {
+      font-size: 10px;
+      color: var(--text-tertiary);
+    }
+
+    .mute-mini-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 1px solid transparent;
+      background: var(--glass-control-bg);
+      color: var(--text-primary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .mute-mini-btn:hover {
+      border-color: var(--glass-border);
+    }
+    .mute-mini-btn.muted {
+      background: rgba(255, 69, 58, 0.24);
+      border-color: rgba(255, 69, 58, 0.55);
+      color: #ff6961;
+    }
+
+    .focus-chip {
+      display: inline-block;
+      margin-bottom: 6px;
+      padding: 2px 7px;
+      border-radius: 9999px;
+      font-size: 10px;
+      font-weight: 600;
+      background: rgba(10, 132, 255, 0.22);
+      color: #64b5ff;
+      border: 1px solid rgba(10, 132, 255, 0.45);
+    }
+    body[data-wallpaper="light"] .focus-chip {
+      color: #0060df;
+    }
+    .focus-chip.hidden {
+      display: none;
+    }
+
+    /* レベルメーター */
+    .meter-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 3px;
+      height: 18px;
+      margin-bottom: 8px;
+      padding: 3px 4px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.14);
+    }
+    body[data-wallpaper="light"] .meter-bars {
+      background: rgba(0, 0, 0, 0.07);
+    }
+    .meter-seg {
+      flex: 1;
+      height: 25%;
+      border-radius: 2px;
+      background: linear-gradient(to top, var(--green), #64d2ff);
+      transition: height 0.11s ease-out, opacity 0.15s ease;
+      opacity: 0.88;
+    }
+    .meter-seg.peak {
+      background: linear-gradient(to top, var(--green), var(--amber));
+    }
+
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .vol-pct {
+      min-width: 32px;
+      text-align: right;
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-secondary);
+    }
+
+    /* Liquid Glass カプセルスライダー */
+    input[type="range"].glass-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 16px;
+      border-radius: 9999px;
+      background: linear-gradient(
+        to right,
+        var(--accent) 0%,
+        var(--accent) var(--val, 50%),
+        var(--glass-track-bg) var(--val, 50%),
+        var(--glass-track-bg) 100%
+      );
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.20);
+      outline: none;
+      cursor: pointer;
+    }
+    input[type="range"].glass-slider.compact {
+      height: 12px;
+    }
+    input[type="range"].glass-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #ffffff, #e6ebf5);
+      border: 0.5px solid rgba(0, 0, 0, 0.18);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      transition: transform 0.14s ease;
+    }
+    input[type="range"].glass-slider.compact::-webkit-slider-thumb {
+      width: 14px;
+      height: 14px;
+    }
+    input[type="range"].glass-slider::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+
+    /* マスター音量バー */
+    .master-panel {
+      padding: 11px 13px;
+      margin-bottom: 12px;
+      border-radius: 18px;
+      background: var(--glass-card-bg);
+      border: 1px solid var(--glass-border);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    }
+    .master-panel.is-dimmed {
+      opacity: 0.55;
+    }
+    .master-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .master-hint {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    /* アプリ一覧 */
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 2px 2px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .app-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .app-row {
+      padding: 10px 11px;
+      border-radius: 16px;
+      background: var(--glass-card-bg);
+      border: 1px solid var(--glass-border);
+      transition: background 0.18s ease;
+    }
+    .app-row:hover {
+      background: var(--glass-card-hover);
+    }
+
+    .app-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .app-info {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .app-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), 0 2px 6px rgba(0,0,0,0.2);
+    }
+    .app-meta {
+      min-width: 0;
+    }
+    .app-name {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pos-badge {
+      display: inline-block;
+      margin-top: 2px;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      font-size: 10px;
+      font-weight: 500;
+      background: var(--glass-control-bg);
+      color: var(--text-secondary);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .route-select {
+      padding: 4px 8px;
+      border-radius: 9999px;
+      border: 1px solid var(--glass-border);
+      background: var(--select-bg);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      outline: none;
+    }
+    .route-select option {
+      background: var(--select-option-bg);
+      color: var(--text-primary);
+    }
+
+    .app-row-bottom {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ==================== 設定・初回セットアップビュー ==================== */
+    .view-panel {
+      display: block;
+    }
+    .view-panel.hidden {
+      display: none;
+    }
+
+    .settings-section {
+      padding: 12px;
+      margin-bottom: 10px;
+      border-radius: 18px;
+      background: var(--glass-card-bg);
+      border: 1px solid var(--glass-border);
+    }
+    .settings-title {
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .setup-monitors {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .setup-monitor-box {
+      position: relative;
+      padding: 10px 8px;
+      border-radius: 14px;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      text-align: center;
+      overflow: hidden;
+    }
+    .setup-monitor-box.testing {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(10, 132, 255, 0.45);
+    }
+    .ripple-ring {
+      position: absolute;
+      inset: 50% auto auto 50%;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      transform: translate(-50%, -50%) scale(0.5);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .setup-monitor-box.testing .ripple-ring {
+      animation: ripplePulse 1.1s ease-out infinite;
+    }
+    @keyframes ripplePulse {
+      0% { transform: translate(-50%, -50%) scale(0.5); opacity: 0.9; }
+      100% { transform: translate(-50%, -50%) scale(4.2); opacity: 0; }
+    }
+
+    .testing-badge {
+      display: none;
+      margin-top: 4px;
+      padding: 2px 7px;
+      border-radius: 9999px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .setup-monitor-box.testing .testing-badge {
+      display: inline-block;
+    }
+
+    .setup-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .swap-btn {
+      width: 100%;
+      justify-content: center;
+    }
+
+    .tuning-row {
+      margin-bottom: 10px;
+    }
+    .tuning-row:last-child {
+      margin-bottom: 0;
+    }
+    .tuning-label-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      margin-bottom: 5px;
+    }
+    .tuning-val {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .perm-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+    }
+    .perm-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+    .perm-badge {
+      padding: 2px 8px;
+      border-radius: 9999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: rgba(48, 209, 88, 0.20);
+      color: #4cd964;
+      border: 1px solid rgba(48, 209, 88, 0.45);
+    }
+    body[data-wallpaper="light"] .perm-badge {
+      color: #168039;
+    }
+
+    /* macOS 風スイッチ */
+    .macos-switch {
+      position: relative;
+      width: 38px;
+      height: 22px;
+      border-radius: 9999px;
+      border: none;
+      background: var(--glass-track-bg);
+      cursor: pointer;
+      transition: background 0.2s ease;
+    }
+    .macos-switch.on {
+      background: var(--green);
+    }
+    .macos-switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.25);
+      transition: transform 0.2s ease;
+    }
+    .macos-switch.on::after {
+      transform: translateX(16px);
+    }
+
+    /* ==================== macOS 26 Liquid Glass 音量 HUD ==================== */
+    .volume-hud {
+      position: fixed;
+      left: 50%;
+      bottom: 34px;
+      z-index: 60;
+      transform: translate(-50%, 12px) scale(0.96);
+      opacity: 0;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 280px;
+      padding: 12px 18px;
+      border-radius: 9999px;
+      background: var(--hud-bg);
+      backdrop-filter: blur(44px) saturate(200%);
+      -webkit-backdrop-filter: blur(44px) saturate(200%);
+      border: 1px solid var(--glass-border);
+      box-shadow:
+        inset 0 1px 0 0 var(--glass-highlight-top),
+        0 20px 50px rgba(0, 0, 0, 0.40);
+      transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+    }
+    .volume-hud.visible {
+      opacity: 1;
+      transform: translate(-50%, 0) scale(1);
+    }
+
+    .hud-icon-box {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--glass-control-bg);
+      border: 1px solid var(--glass-border);
+      flex-shrink: 0;
+    }
+    .hud-body {
+      flex: 1;
+      min-width: 170px;
+    }
+    .hud-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .hud-pct {
+      font-variant-numeric: tabular-nums;
+      color: var(--text-secondary);
+    }
+    .hud-segments {
+      display: grid;
+      grid-template-columns: repeat(16, 1fr);
+      gap: 3px;
+      height: 7px;
+    }
+    .hud-seg {
+      border-radius: 3px;
+      background: var(--glass-track-bg);
+      transition: background 0.12s ease;
+    }
+    .hud-seg.filled {
+      background: var(--text-primary);
+      box-shadow: 0 0 6px rgba(255, 255, 255, 0.25);
+    }
+    .hud-seg.muted-fill {
+      background: var(--red);
+    }
+  </style>
+</head>
+<body data-wallpaper="dark">
+  <div class="wallpaper"></div>
+  <div class="wallpaper-orbs">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+  </div>
+
+  <!-- macOS メニューバー -->
+  <header class="menubar">
+    <div class="menubar-left">
+      <span class="apple-logo" aria-label="Apple">
+        <svg width="13" height="16" viewBox="0 0 14 17" fill="currentColor">
+          <path d="M11.6 8.9c0-2 1.6-3 1.7-3.1-.9-1.4-2.4-1.6-2.9-1.6-1.2-.1-2.4.7-3 .7-.6 0-1.6-.7-2.6-.7-1.4 0-2.6.8-3.3 2-1.4 2.5-.4 6.1 1 8.1.7 1 1.5 2.1 2.6 2 1-.1 1.4-.7 2.7-.7s1.6.7 2.7.6c1.1 0 1.8-1 2.5-2 .8-1.1 1.1-2.2 1.1-2.3-.1 0-2.5-.9-2.5-3.8zM9.5 3c.6-.7 1-1.7.9-2.7-.8 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6.9.1 1.9-.5 2.5-1.2z"/>
+        </svg>
+      </span>
+      <span class="menu-item bold">Finder</span>
+      <span class="menu-item">ファイル</span>
+      <span class="menu-item">編集</span>
+      <span class="menu-item">表示</span>
+      <span class="menu-item">移動</span>
+    </div>
+
+    <div class="menubar-right">
+      <button type="button" id="menubar-audioctrl-btn" class="menubar-status-btn active" title="audioCTRL ポップオーバーを開閉">
+        <span class="menubar-pill-dot"></span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        </svg>
+        <span id="menubar-status-text">audioCTRL · ステレオ</span>
+      </button>
+      <span class="menubar-clock" id="menubar-clock">12月8日(火) 21:37</span>
+    </div>
+  </header>
+
+  <!-- 背景の左右ディスプレイ領域イメージ -->
+  <div class="desktop-stage" aria-hidden="true">
+    <div class="screen-zone left" id="stage-left">
+      <div class="screen-zone-label">
+        <span>◀</span>
+        <span id="stage-left-text">左ディスプレイ (Display 1)</span>
+      </div>
+    </div>
+    <div class="screen-zone right" id="stage-right">
+      <div class="screen-zone-label">
+        <span id="stage-right-text">右ディスプレイ (Display 2)</span>
+        <span>▶</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 上部デモコントロールバー -->
+  <div class="demo-bar" role="toolbar" aria-label="デモ操作バー">
+    <div class="demo-group">
+      <span class="demo-label">壁紙:</span>
+      <button type="button" class="glass-pill-btn active" data-wp-btn="dark">ダーク</button>
+      <button type="button" class="glass-pill-btn" data-wp-btn="light">ライト</button>
+      <button type="button" class="glass-pill-btn" data-wp-btn="color">カラー</button>
+    </div>
+    <div class="demo-divider"></div>
+    <div class="demo-group">
+      <span class="demo-label">音量キー連動:</span>
+      <button type="button" class="glass-pill-btn" id="btn-f11">F11 (音量-)</button>
+      <button type="button" class="glass-pill-btn" id="btn-f12">F12 (音量+)</button>
+      <button type="button" class="glass-pill-btn" id="btn-key-mute">ミュート</button>
+    </div>
+  </div>
+
+  <!-- ポップオーバー -->
+  <aside class="popover-anchor" id="popover-anchor" aria-label="audioCTRL ポップオーバー">
+    <div class="popover-glass" id="popover-glass">
+      <!-- ヘッダー -->
+      <div class="popover-header">
+        <div class="brand-title">
+          <div class="brand-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+              <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+            </svg>
+          </div>
+          <span class="brand-name">audioCTRL</span>
+        </div>
+
+        <div class="header-actions">
+          <button type="button" id="status-toggle-btn" class="status-toggle" title="有効 / バイパス切替">
+            <span class="dot"></span>
+            <span id="status-toggle-label">有効</span>
+          </button>
+          <button type="button" id="settings-toggle-btn" class="icon-circle-btn" title="設定・初回セットアップ">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- バイパス待機バナー -->
+      <div class="bypass-banner">
+        <span>⏸</span>
+        <span>出力制御は待機状態（バイパス中）です。音声は macOS 標準出力へそのまま通過しています。</span>
+      </div>
+
+      <!-- メインビュー -->
+      <div id="main-view" class="view-panel">
+        <div class="control-surface">
+          <!-- モード切替セグメント -->
+          <div class="segmented-control" id="mode-segment" data-mode="stereo">
+            <div class="segmented-thumb"></div>
+            <button type="button" class="seg-btn active" data-mode-btn="stereo">ステレオ</button>
+            <button type="button" class="seg-btn" data-mode-btn="linked">画面連動</button>
+          </div>
+
+          <!-- 画面連動モード時のフォーカス位置シミュレーション -->
+          <div class="focus-sim-bar" id="focus-sim-bar">
+            <span class="demo-label">アクティブ画面:</span>
+            <div class="focus-sim-pills">
+              <button type="button" class="focus-pill active" data-focus-btn="left">左</button>
+              <button type="button" class="focus-pill" data-focus-btn="right">右</button>
+              <button type="button" class="focus-pill" data-focus-btn="none">デスクトップ</button>
+            </div>
+          </div>
+
+          <!-- 左右ディスプレイカード -->
+          <div class="display-grid">
+            <!-- 左カード -->
+            <div class="display-card" id="card-left" data-side="left">
+              <div class="card-top">
+                <div class="card-title-wrap">
+                  <span class="side-badge">L</span>
+                  <div>
+                    <div class="card-name">左スピーカー</div>
+                    <div class="card-sub" id="left-hw-label">Display 1</div>
+                  </div>
+                </div>
+                <button type="button" class="mute-mini-btn" id="mute-left-btn" title="左をミュート"></button>
+              </div>
+              <span class="focus-chip hidden" id="focus-chip-left">アクティブ画面</span>
+              <div class="meter-bars" id="meter-left">
+                <div class="meter-seg"></div><div class="meter-seg"></div><div class="meter-seg"></div><div class="meter-seg"></div>
+                <div class="meter-seg"></div><div class="meter-seg"></div><div class="meter-seg peak"></div><div class="meter-seg peak"></div>
+              </div>
+              <div class="slider-row">
+                <input type="range" class="glass-slider" id="slider-left" min="0" max="100" value="72" />
+                <span class="vol-pct" id="val-left">72%</span>
+              </div>
+            </div>
+
+            <!-- 右カード -->
+            <div class="display-card" id="card-right" data-side="right">
+              <div class="card-top">
+                <div class="card-title-wrap">
+                  <span class="side-badge">R</span>
+                  <div>
+                    <div class="card-name">右スピーカー</div>
+                    <div class="card-sub" id="right-hw-label">Display 2</div>
+                  </div>
+                </div>
+                <button type="button" class="mute-mini-btn" id="mute-right-btn" title="右をミュート"></button>
+              </div>
+              <span class="focus-chip hidden" id="focus-chip-right">アクティブ画面</span>
+              <div class="meter-bars" id="meter-right">
+                <div class="meter-seg"></div><div class="meter-seg"></div><div class="meter-seg"></div><div class="meter-seg"></div>
+                <div class="meter-seg"></div><div class="meter-seg"></div><div class="meter-seg peak"></div><div class="meter-seg peak"></div>
+              </div>
+              <div class="slider-row">
+                <input type="range" class="glass-slider" id="slider-right" min="0" max="100" value="72" />
+                <span class="vol-pct" id="val-right">72%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- マスター音量バー -->
+          <div class="master-panel" id="master-panel">
+            <div class="master-header">
+              <span>マスター音量</span>
+              <span class="master-hint" id="master-hint">ステレオ全体を一括調整</span>
+            </div>
+            <div class="slider-row">
+              <button type="button" class="mute-mini-btn" id="mute-master-btn" title="マスターミュート"></button>
+              <input type="range" class="glass-slider" id="slider-master" min="0" max="100" value="72" />
+              <span class="vol-pct" id="val-master">72%</span>
+            </div>
+          </div>
+
+          <!-- 音声出力中アプリ一覧 -->
+          <div class="section-header">
+            <span>音声出力中のアプリ</span>
+            <span>出力先 / 個別音量</span>
+          </div>
+          <div class="app-list" id="app-list"></div>
+        </div>
+      </div>
+
+      <!-- 設定・初回セットアップビュー -->
+      <div id="settings-view" class="view-panel hidden">
+        <div class="section-header">
+          <span>設定・初回セットアップ</span>
+          <button type="button" class="glass-pill-btn" id="back-to-main-btn">← 戻る</button>
+        </div>
+
+        <!-- 同一型番2台ディスプレイの左右割当 -->
+        <div class="settings-section">
+          <div class="settings-title">
+            <span>ディスプレイ左右割当（同一型番対応）</span>
+          </div>
+          <div class="setup-monitors">
+            <div class="setup-monitor-box" id="setup-box-left">
+              <div class="ripple-ring"></div>
+              <div style="font-size:12px;font-weight:700;">左 (L)</div>
+              <div style="font-size:10.5px;color:var(--text-secondary);" id="setup-hw-left">LG UltraFine · #1</div>
+              <span class="testing-badge">テスト音再生中</span>
+            </div>
+            <div class="setup-monitor-box" id="setup-box-right">
+              <div class="ripple-ring"></div>
+              <div style="font-size:12px;font-weight:700;">右 (R)</div>
+              <div style="font-size:10.5px;color:var(--text-secondary);" id="setup-hw-right">LG UltraFine · #2</div>
+              <span class="testing-badge">テスト音再生中</span>
+            </div>
+          </div>
+          <div class="setup-actions">
+            <button type="button" class="glass-pill-btn" id="btn-test-left">🔊 左からテスト音</button>
+            <button type="button" class="glass-pill-btn" id="btn-test-right">🔊 右からテスト音</button>
+          </div>
+          <button type="button" class="glass-pill-btn swap-btn" id="btn-swap-sides">⇄ 左右を入替</button>
+        </div>
+
+        <!-- 音響チューニング -->
+        <div class="settings-section">
+          <div class="settings-title"><span>音響チューニング</span></div>
+
+          <div class="tuning-row">
+            <div class="tuning-label-row">
+              <span>ステレオ幅 (Crossfeed)</span>
+              <span class="tuning-val" id="val-crossfeed">35%</span>
+            </div>
+            <input type="range" class="glass-slider compact" id="slider-crossfeed" min="0" max="100" value="35" />
+          </div>
+
+          <div class="tuning-row">
+            <div class="tuning-label-row">
+              <span>左右バランス</span>
+              <span class="tuning-val" id="val-balance">中央 (0)</span>
+            </div>
+            <input type="range" class="glass-slider compact" id="slider-balance" min="-50" max="50" value="0" />
+          </div>
+
+          <div class="tuning-row">
+            <div class="tuning-label-row">
+              <span>左右遅延微調整</span>
+              <span class="tuning-val" id="val-delay">0.0 ms</span>
+            </div>
+            <input type="range" class="glass-slider compact" id="slider-delay" min="-20" max="20" step="0.5" value="0" />
+          </div>
+        </div>
+
+        <!-- 一般・権限 -->
+        <div class="settings-section">
+          <div class="settings-title"><span>一般・プライバシー権限</span></div>
+          <div class="perm-row">
+            <span>ログイン時に自動起動</span>
+            <button type="button" class="macos-switch on" id="autostart-switch" aria-pressed="true"></button>
+          </div>
+          <div class="perm-row">
+            <span>システムオーディオ録音</span>
+            <span class="perm-badge">許可済み</span>
+          </div>
+          <div class="perm-row">
+            <span>アクセシビリティ（画面連動）</span>
+            <span class="perm-badge">許可済み</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Liquid Glass 音量 HUD -->
+  <div class="volume-hud" id="volume-hud" role="status" aria-live="polite">
+    <div class="hud-icon-box" id="hud-icon-box"></div>
+    <div class="hud-body">
+      <div class="hud-top">
+        <span id="hud-target-label">マスター音量</span>
+        <span class="hud-pct" id="hud-pct-label">72%</span>
+      </div>
+      <div class="hud-segments" id="hud-segments"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* 状態管理 */
+      const state = {
+        wallpaper: "dark",
+        popoverOpen: true,
+        view: "main", // "main" | "settings"
+        bypassed: false,
+        mode: "stereo", // "stereo" | "linked"
+        activeFocus: "left", // "left" | "right" | "none"
+        swapped: false,
+        masterVolume: 72,
+        masterMuted: false,
+        leftVolume: 72,
+        leftMuted: false,
+        rightVolume: 72,
+        rightMuted: false,
+        apps: [
+          { id: "chrome", name: "Google Chrome (YouTube)", short: "G", color: "#ea4335", pos: "左画面", route: "auto", volume: 82, muted: false },
+          { id: "zoom", name: "Zoom", short: "Z", color: "#2d8cff", pos: "右画面", route: "auto", volume: 90, muted: false },
+          { id: "spotify", name: "Spotify", short: "S", color: "#1db954", pos: "左画面", route: "left", volume: 58, muted: false },
+          { id: "slack", name: "Slack", short: "#", color: "#611f69", pos: "判定不能", route: "both", volume: 65, muted: false }
+        ],
+        hudTimer: null,
+        testTimers: { left: null, right: null }
+      };
+
+      /* アイコン SVG 生成 */
+      function speakerSvg(muted) {
+        if (muted) {
+          return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>';
+        }
+        return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
+      }
+
+      function hudIconSvg(target, muted) {
+        if (muted) return speakerSvg(true);
+        if (target === "left") {
+          return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><rect x="4" y="6" width="8" height="10" rx="1" fill="currentColor" opacity="0.45"></rect></svg>';
+        }
+        if (target === "right") {
+          return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><rect x="12" y="6" width="8" height="10" rx="1" fill="currentColor" opacity="0.45"></rect></svg>';
+        }
+        return speakerSvg(false);
+      }
+
+      /* スライダー塗りの更新 */
+      function paintSlider(inputEl) {
+        const min = parseFloat(inputEl.min || "0");
+        const max = parseFloat(inputEl.max || "100");
+        const val = parseFloat(inputEl.value);
+        const pct = ((val - min) / (max - min)) * 100;
+        inputEl.style.setProperty("--val", pct + "%");
+      }
+
+      /* HUD セグメント初期化 */
+      const hudSegmentsEl = document.getElementById("hud-segments");
+      for (let i = 0; i < 16; i++) {
+        const seg = document.createElement("div");
+        seg.className = "hud-seg";
+        hudSegmentsEl.appendChild(seg);
+      }
+
+      /* 全体 UI 再描画 */
+      function render() {
+        const popoverGlass = document.getElementById("popover-glass");
+        const popoverAnchor = document.getElementById("popover-anchor");
+        const menubarBtn = document.getElementById("menubar-audioctrl-btn");
+        const menubarText = document.getElementById("menubar-status-text");
+        const statusBtn = document.getElementById("status-toggle-btn");
+        const statusLabel = document.getElementById("status-toggle-label");
+
+        popoverAnchor.classList.toggle("hidden", !state.popoverOpen);
+        menubarBtn.classList.toggle("active", state.popoverOpen);
+        menubarBtn.classList.toggle("bypassed", state.bypassed);
+
+        popoverGlass.classList.toggle("is-bypassed", state.bypassed);
+        statusBtn.classList.toggle("bypassed", state.bypassed);
+        statusLabel.textContent = state.bypassed ? "バイパス中" : "有効";
+
+        if (state.bypassed) {
+          menubarText.textContent = "audioCTRL · バイパス";
+        } else if (state.mode === "stereo") {
+          menubarText.textContent = "audioCTRL · ステレオ";
+        } else {
+          const focusName = state.activeFocus === "left" ? "左" : state.activeFocus === "right" ? "右" : "全体";
+          menubarText.textContent = "audioCTRL · 連動(" + focusName + ")";
+        }
+
+        // ビュー切替
+        document.getElementById("main-view").classList.toggle("hidden", state.view !== "main");
+        document.getElementById("settings-view").classList.toggle("hidden", state.view !== "settings");
+        document.getElementById("settings-toggle-btn").classList.toggle("active", state.view === "settings");
+
+        // モード切替
+        const modeSegment = document.getElementById("mode-segment");
+        modeSegment.dataset.mode = state.mode;
+        document.querySelectorAll("[data-mode-btn]").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.modeBtn === state.mode);
+        });
+
+        // 画面連動シミュレーションバー
+        const focusSimBar = document.getElementById("focus-sim-bar");
+        focusSimBar.classList.toggle("visible", state.mode === "linked");
+        document.querySelectorAll("[data-focus-btn]").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.focusBtn === state.activeFocus);
+        });
+
+        // 左右カードとステージハイライト
+        const cardLeft = document.getElementById("card-left");
+        const cardRight = document.getElementById("card-right");
+        const leftFocus = state.mode === "linked" && state.activeFocus === "left";
+        const rightFocus = state.mode === "linked" && state.activeFocus === "right";
+
+        cardLeft.classList.toggle("clickable", state.mode === "linked");
+        cardRight.classList.toggle("clickable", state.mode === "linked");
+        cardLeft.classList.toggle("active-focus", leftFocus);
+        cardRight.classList.toggle("active-focus", rightFocus);
+        document.getElementById("focus-chip-left").classList.toggle("hidden", !leftFocus);
+        document.getElementById("focus-chip-right").classList.toggle("hidden", !rightFocus);
+
+        document.getElementById("stage-left").classList.toggle("is-active", leftFocus);
+        document.getElementById("stage-right").classList.toggle("is-active", rightFocus);
+
+        // ハードウェア割当ラベル
+        const leftHw = state.swapped ? "Display 2" : "Display 1";
+        const rightHw = state.swapped ? "Display 1" : "Display 2";
+        document.getElementById("left-hw-label").textContent = leftHw;
+        document.getElementById("right-hw-label").textContent = rightHw;
+        document.getElementById("stage-left-text").textContent = "左ディスプレイ (" + leftHw + ")";
+        document.getElementById("stage-right-text").textContent = "右ディスプレイ (" + rightHw + ")";
+        document.getElementById("setup-hw-left").textContent = state.swapped ? "LG UltraFine · #2" : "LG UltraFine · #1";
+        document.getElementById("setup-hw-right").textContent = state.swapped ? "LG UltraFine · #1" : "LG UltraFine · #2";
+
+        // 左右スライダー & ミュート
+        const sLeft = document.getElementById("slider-left");
+        const sRight = document.getElementById("slider-right");
+        const sMaster = document.getElementById("slider-master");
+
+        sLeft.value = state.leftVolume;
+        sRight.value = state.rightVolume;
+        sMaster.value = state.masterVolume;
+        paintSlider(sLeft);
+        paintSlider(sRight);
+        paintSlider(sMaster);
+
+        document.getElementById("val-left").textContent = state.leftMuted ? "消音" : state.leftVolume + "%";
+        document.getElementById("val-right").textContent = state.rightMuted ? "消音" : state.rightVolume + "%";
+        document.getElementById("val-master").textContent = state.masterMuted ? "消音" : state.masterVolume + "%";
+
+        const mLeftBtn = document.getElementById("mute-left-btn");
+        const mRightBtn = document.getElementById("mute-right-btn");
+        const mMasterBtn = document.getElementById("mute-master-btn");
+        mLeftBtn.innerHTML = speakerSvg(state.leftMuted);
+        mRightBtn.innerHTML = speakerSvg(state.rightMuted);
+        mMasterBtn.innerHTML = speakerSvg(state.masterMuted);
+        mLeftBtn.classList.toggle("muted", state.leftMuted);
+        mRightBtn.classList.toggle("muted", state.rightMuted);
+        mMasterBtn.classList.toggle("muted", state.masterMuted);
+
+        // マスター音量バーの状態
+        const masterPanel = document.getElementById("master-panel");
+        const masterHint = document.getElementById("master-hint");
+        masterPanel.classList.toggle("is-dimmed", state.mode === "linked");
+        masterHint.textContent = state.mode === "stereo"
+          ? "ステレオ全体を一括調整"
+          : "画面連動中（アクティブ側を個別制御）";
+      }
+
+      /* アプリ一覧の描画 */
+      function renderApps() {
+        const listEl = document.getElementById("app-list");
+        listEl.innerHTML = "";
+        state.apps.forEach((app) => {
+          const row = document.createElement("div");
+          row.className = "app-row";
+          row.innerHTML = `
+            <div class="app-row-top">
+              <div class="app-info">
+                <div class="app-icon" style="background:${app.color}">${app.short}</div>
+                <div class="app-meta">
+                  <div class="app-name">${app.name}</div>
+                  <span class="pos-badge">推定: ${app.pos}</span>
+                </div>
+              </div>
+              <select class="route-select" data-app-route="${app.id}" aria-label="${app.name} 出力先">
+                <option value="auto" ${app.route === "auto" ? "selected" : ""}>自動</option>
+                <option value="left" ${app.route === "left" ? "selected" : ""}>左</option>
+                <option value="right" ${app.route === "right" ? "selected" : ""}>右</option>
+                <option value="both" ${app.route === "both" ? "selected" : ""}>両方</option>
+              </select>
+            </div>
+            <div class="app-row-bottom">
+              <button type="button" class="mute-mini-btn ${app.muted ? "muted" : ""}" data-app-mute="${app.id}" title="ミュート">
+                ${speakerSvg(app.muted)}
+              </button>
+              <input type="range" class="glass-slider compact" data-app-vol="${app.id}" min="0" max="100" value="${app.volume}" />
+              <span class="vol-pct" data-app-pct="${app.id}">${app.muted ? "消音" : app.volume + "%"}</span>
+            </div>
+          `;
+          listEl.appendChild(row);
+          paintSlider(row.querySelector("[data-app-vol]"));
+        });
+      }
+
+      /* HUD 表示 */
+      function showHud(target, value, muted) {
+        const hud = document.getElementById("volume-hud");
+        const iconBox = document.getElementById("hud-icon-box");
+        const targetLabel = document.getElementById("hud-target-label");
+        const pctLabel = document.getElementById("hud-pct-label");
+
+        const labels = {
+          master: "マスター音量（全体）",
+          left: "左ディスプレイ音量",
+          right: "右ディスプレイ音量"
+        };
+        targetLabel.textContent = labels[target] || "マスター音量";
+        pctLabel.textContent = muted ? "消音" : value + "%";
+        iconBox.innerHTML = hudIconSvg(target, muted);
+
+        const filledCount = muted ? 0 : Math.round((value / 100) * 16);
+        const segs = hudSegmentsEl.children;
+        for (let i = 0; i < segs.length; i++) {
+          segs[i].classList.toggle("filled", i < filledCount);
+          segs[i].classList.toggle("muted-fill", muted && i === 0);
+        }
+
+        hud.classList.add("visible");
+        clearTimeout(state.hudTimer);
+        state.hudTimer = setTimeout(() => {
+          hud.classList.remove("visible");
+        }, 1500);
+      }
+
+      /* キーボード音量キー連動（F11 / F12 / ミュート） */
+      function handleVolumeKey(action) {
+        const step = 6;
+        let target = "master";
+        if (state.mode === "linked") {
+          if (state.activeFocus === "left") target = "left";
+          else if (state.activeFocus === "right") target = "right";
+        }
+
+        if (target === "left") {
+          if (action === "mute") state.leftMuted = !state.leftMuted;
+          else {
+            state.leftMuted = false;
+            state.leftVolume = Math.max(0, Math.min(100, state.leftVolume + (action === "up" ? step : -step)));
+          }
+          render();
+          showHud("left", state.leftVolume, state.leftMuted);
+        } else if (target === "right") {
+          if (action === "mute") state.rightMuted = !state.rightMuted;
+          else {
+            state.rightMuted = false;
+            state.rightVolume = Math.max(0, Math.min(100, state.rightVolume + (action === "up" ? step : -step)));
+          }
+          render();
+          showHud("right", state.rightVolume, state.rightMuted);
+        } else {
+          if (action === "mute") {
+            state.masterMuted = !state.masterMuted;
+            state.leftMuted = state.masterMuted;
+            state.rightMuted = state.masterMuted;
+          } else {
+            state.masterMuted = false;
+            state.leftMuted = false;
+            state.rightMuted = false;
+            state.masterVolume = Math.max(0, Math.min(100, state.masterVolume + (action === "up" ? step : -step)));
+            state.leftVolume = state.masterVolume;
+            state.rightVolume = state.masterVolume;
+          }
+          render();
+          showHud("master", state.masterVolume, state.masterMuted);
+        }
+      }
+
+      /* テスト音再生アニメーション */
+      function triggerTestTone(side) {
+        const box = document.getElementById(side === "left" ? "setup-box-left" : "setup-box-right");
+        box.classList.add("testing");
+        clearTimeout(state.testTimers[side]);
+        state.testTimers[side] = setTimeout(() => {
+          box.classList.remove("testing");
+        }, 2000);
+      }
+
+      /* レベルメーターアニメーション */
+      function tickMeters() {
+        const leftSegs = document.getElementById("meter-left").children;
+        const rightSegs = document.getElementById("meter-right").children;
+        const leftActive = !state.bypassed && !state.leftMuted && state.leftVolume > 0;
+        const rightActive = !state.bypassed && !state.rightMuted && state.rightVolume > 0;
+
+        for (let i = 0; i < 8; i++) {
+          const lBase = leftActive ? (0.25 + Math.random() * 0.75) * (state.leftVolume / 100) : 0.08;
+          const rBase = rightActive ? (0.25 + Math.random() * 0.75) * (state.rightVolume / 100) : 0.08;
+          leftSegs[i].style.height = Math.max(12, Math.min(100, Math.round(lBase * 100))) + "%";
+          rightSegs[i].style.height = Math.max(12, Math.min(100, Math.round(rBase * 100))) + "%";
+        }
+      }
+
+      /* イベント登録 */
+      document.querySelectorAll("[data-wp-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.wallpaper = btn.dataset.wpBtn;
+          document.body.dataset.wallpaper = state.wallpaper;
+          document.querySelectorAll("[data-wp-btn]").forEach((b) => b.classList.toggle("active", b === btn));
+        });
+      });
+
+      document.getElementById("menubar-audioctrl-btn").addEventListener("click", () => {
+        state.popoverOpen = !state.popoverOpen;
+        render();
+      });
+
+      document.getElementById("status-toggle-btn").addEventListener("click", () => {
+        state.bypassed = !state.bypassed;
+        render();
+      });
+
+      document.getElementById("settings-toggle-btn").addEventListener("click", () => {
+        state.view = state.view === "main" ? "settings" : "main";
+        render();
+      });
+
+      document.getElementById("back-to-main-btn").addEventListener("click", () => {
+        state.view = "main";
+        render();
+      });
+
+      document.querySelectorAll("[data-mode-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.mode = btn.dataset.modeBtn;
+          render();
+        });
+      });
+
+      document.querySelectorAll("[data-focus-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.activeFocus = btn.dataset.focusBtn;
+          render();
+        });
+      });
+
+      document.getElementById("card-left").addEventListener("click", (e) => {
+        if (state.mode !== "linked") return;
+        if (e.target.closest("input, button")) return;
+        state.activeFocus = "left";
+        render();
+      });
+
+      document.getElementById("card-right").addEventListener("click", (e) => {
+        if (state.mode !== "linked") return;
+        if (e.target.closest("input, button")) return;
+        state.activeFocus = "right";
+        render();
+      });
+
+      document.getElementById("slider-left").addEventListener("input", (e) => {
+        state.leftVolume = parseInt(e.target.value, 10);
+        state.leftMuted = false;
+        render();
+      });
+
+      document.getElementById("slider-right").addEventListener("input", (e) => {
+        state.rightVolume = parseInt(e.target.value, 10);
+        state.rightMuted = false;
+        render();
+      });
+
+      document.getElementById("slider-master").addEventListener("input", (e) => {
+        state.masterVolume = parseInt(e.target.value, 10);
+        state.masterMuted = false;
+        if (state.mode === "stereo") {
+          state.leftVolume = state.masterVolume;
+          state.rightVolume = state.masterVolume;
+          state.leftMuted = false;
+          state.rightMuted = false;
+        }
+        render();
+      });
+
+      document.getElementById("mute-left-btn").addEventListener("click", () => {
+        state.leftMuted = !state.leftMuted;
+        render();
+      });
+      document.getElementById("mute-right-btn").addEventListener("click", () => {
+        state.rightMuted = !state.rightMuted;
+        render();
+      });
+      document.getElementById("mute-master-btn").addEventListener("click", () => {
+        state.masterMuted = !state.masterMuted;
+        if (state.mode === "stereo") {
+          state.leftMuted = state.masterMuted;
+          state.rightMuted = state.masterMuted;
+        }
+        render();
+      });
+
+      /* アプリ一覧イベント委譲 */
+      document.getElementById("app-list").addEventListener("input", (e) => {
+        const volEl = e.target.closest("[data-app-vol]");
+        if (!volEl) return;
+        const app = state.apps.find((a) => a.id === volEl.dataset.appVol);
+        if (!app) return;
+        app.volume = parseInt(volEl.value, 10);
+        app.muted = false;
+        paintSlider(volEl);
+        const pctEl = document.querySelector(`[data-app-pct="${app.id}"]`);
+        if (pctEl) pctEl.textContent = app.volume + "%";
+        const muteBtn = document.querySelector(`[data-app-mute="${app.id}"]`);
+        if (muteBtn) {
+          muteBtn.classList.remove("muted");
+          muteBtn.innerHTML = speakerSvg(false);
+        }
+      });
+
+      document.getElementById("app-list").addEventListener("click", (e) => {
+        const muteBtn = e.target.closest("[data-app-mute]");
+        if (!muteBtn) return;
+        const app = state.apps.find((a) => a.id === muteBtn.dataset.appMute);
+        if (!app) return;
+        app.muted = !app.muted;
+        muteBtn.classList.toggle("muted", app.muted);
+        muteBtn.innerHTML = speakerSvg(app.muted);
+        const pctEl = document.querySelector(`[data-app-pct="${app.id}"]`);
+        if (pctEl) pctEl.textContent = app.muted ? "消音" : app.volume + "%";
+      });
+
+      document.getElementById("app-list").addEventListener("change", (e) => {
+        const sel = e.target.closest("[data-app-route]");
+        if (!sel) return;
+        const app = state.apps.find((a) => a.id === sel.dataset.appRoute);
+        if (app) app.route = sel.value;
+      });
+
+      /* 音量キーデモボタン */
+      document.getElementById("btn-f11").addEventListener("click", () => handleVolumeKey("down"));
+      document.getElementById("btn-f12").addEventListener("click", () => handleVolumeKey("up"));
+      document.getElementById("btn-key-mute").addEventListener("click", () => handleVolumeKey("mute"));
+
+      /* 設定画面操作 */
+      document.getElementById("btn-test-left").addEventListener("click", () => triggerTestTone("left"));
+      document.getElementById("btn-test-right").addEventListener("click", () => triggerTestTone("right"));
+      document.getElementById("btn-swap-sides").addEventListener("click", () => {
+        state.swapped = !state.swapped;
+        render();
+      });
+
+      const crossfeedEl = document.getElementById("slider-crossfeed");
+      const balanceEl = document.getElementById("slider-balance");
+      const delayEl = document.getElementById("slider-delay");
+
+      crossfeedEl.addEventListener("input", () => {
+        paintSlider(crossfeedEl);
+        document.getElementById("val-crossfeed").textContent = crossfeedEl.value + "%";
+      });
+      balanceEl.addEventListener("input", () => {
+        paintSlider(balanceEl);
+        const v = parseInt(balanceEl.value, 10);
+        document.getElementById("val-balance").textContent = v === 0 ? "中央 (0)" : (v < 0 ? "L " + Math.abs(v) : "R " + v);
+      });
+      delayEl.addEventListener("input", () => {
+        paintSlider(delayEl);
+        const v = parseFloat(delayEl.value);
+        document.getElementById("val-delay").textContent = (v > 0 ? "+" : "") + v.toFixed(1) + " ms";
+      });
+
+      document.getElementById("autostart-switch").addEventListener("click", (e) => {
+        const sw = e.currentTarget;
+        const next = !sw.classList.contains("on");
+        sw.classList.toggle("on", next);
+        sw.setAttribute("aria-pressed", String(next));
+      });
+
+      /* 初期化 */
+      paintSlider(crossfeedEl);
+      paintSlider(balanceEl);
+      paintSlider(delayEl);
+      renderApps();
+      render();
+      setInterval(tickMeters, 130);
+    })();
+  </script>
+</body>
+</html>

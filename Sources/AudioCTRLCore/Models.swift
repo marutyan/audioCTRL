@@ -149,6 +149,8 @@ public struct AudioSettings: Codable, Sendable, Equatable {
     public var appMuted: [String: Bool]
     /// ログイン時に自動起動するかどうか（既定値: `false`）。
     public var launchAtLogin: Bool
+    /// システム効果音を出力先デバイスへルーティングするかどうか（既定値: `true`）。
+    public var routeSystemSounds: Bool
 
     /// 既定値付きで設定を初期化する。
     public init(
@@ -169,7 +171,8 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         appOverrides: [String: AppRoutingOverride] = [:],
         appVolumes: [String: Double] = [:],
         appMuted: [String: Bool] = [:],
-        launchAtLogin: Bool = false
+        launchAtLogin: Bool = false,
+        routeSystemSounds: Bool = true
     ) {
         self.mode = mode
         self.leftDeviceUID = leftDeviceUID
@@ -189,6 +192,7 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         self.appVolumes = appVolumes
         self.appMuted = appMuted
         self.launchAtLogin = launchAtLogin
+        self.routeSystemSounds = routeSystemSounds
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -210,6 +214,7 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         case appVolumes
         case appMuted
         case launchAtLogin
+        case routeSystemSounds
     }
 
     /// 欠損キーを既定値へフォールバックしてデコードする。
@@ -234,5 +239,6 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         self.appVolumes = try container.decodeIfPresent([String: Double].self, forKey: .appVolumes) ?? defaults.appVolumes
         self.appMuted = try container.decodeIfPresent([String: Bool].self, forKey: .appMuted) ?? defaults.appMuted
         self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
+        self.routeSystemSounds = try container.decodeIfPresent(Bool.self, forKey: .routeSystemSounds) ?? defaults.routeSystemSounds
     }
 }
