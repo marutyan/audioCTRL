@@ -242,10 +242,12 @@ public final class AudioDeviceManager: @unchecked Sendable {
     }
 
     /// 指定した出力デバイスへ 0.5 秒のフェードイン/アウト付きサイン波テストチャイムを再生する。
-    public func playTestTone(deviceID: AudioDeviceID, frequency: Double) async {
-        guard frequency > 0.0, frequency.isFinite else { return }
+    /// - Returns: 再生開始に成功した場合は `true`、デバイス応答失敗時は `false`。
+    @discardableResult
+    public func playTestTone(deviceID: AudioDeviceID, frequency: Double) async -> Bool {
+        guard frequency > 0.0, frequency.isFinite else { return false }
         guard let sampleRate = Self.readNominalSampleRate(deviceID: deviceID), sampleRate > 0.0 else {
-            return
+            return false
         }
 
         let context = TestToneContext(sampleRate: sampleRate, frequency: frequency, durationSeconds: 0.5)
@@ -260,14 +262,14 @@ public final class AudioDeviceManager: @unchecked Sendable {
         )
         guard createStatus == noErr, let procID else {
             Unmanaged<TestToneContext>.fromOpaque(clientData).release()
-            return
+            return false
         }
 
         let startStatus = AudioDeviceStart(deviceID, procID)
         guard startStatus == noErr else {
             AudioDeviceDestroyIOProcID(deviceID, procID)
             Unmanaged<TestToneContext>.fromOpaque(clientData).release()
-            return
+            return false
         }
 
         let cleanup: @Sendable () -> Void = {
@@ -283,6 +285,7 @@ public final class AudioDeviceManager: @unchecked Sendable {
         } onCancel: {
             cleanup()
         }
+        return true
     }
 
     // MARK: - CoreAudio 列挙ヘルパー

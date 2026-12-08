@@ -1,9 +1,15 @@
 import AudioCTRLCore
 import SwiftUI
 
-/// ポップオーバー内で切り替えて表示する設定・初回セットアップ画面。
+/// ディスプレイ割当・テスト音・音響チューニング・権限管理を行う設定ビュー（2タブ・スクロール不要）。
 public struct SettingsView: View {
+    private enum SettingsTab: String, CaseIterable {
+        case displays = "Displays"
+        case audio = "Audio"
+    }
+
     @Bindable private var viewModel: AudioCTRLViewModel
+    @State private var selectedTab: SettingsTab = .displays
 
     /// ViewModel を受け取って設定ビューを初期化する。
     public init(viewModel: AudioCTRLViewModel) {
@@ -11,161 +17,179 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("Settings")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    viewModel.isShowingSettings = false
-                } label: {
-                    Text("Done")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular, in: Capsule())
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            settingsHeader
 
-            ScrollView {
-                VStack(spacing: 12) {
-                    displayAssignmentSection
-                    acousticTuningSection
-                    generalAndPermissionsSection
-                }
+            tabBar
+
+            switch selectedTab {
+            case .displays:
+                displaysAndGeneralTab
+            case .audio:
+                tuningSection
             }
-            .frame(maxHeight: 460)
         }
     }
 
-    // MARK: - 同一型番ディスプレイの左右割当
+    // MARK: - ヘッダー & タブ
+
+    private var settingsHeader: some View {
+        HStack {
+            Text("Settings")
+                .font(.system(size: 13, weight: .semibold))
+            Spacer()
+            Button {
+                viewModel.isShowingSettings = false
+            } label: {
+                Text("Done")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(SettingsTab.allCases, id: \.self) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    selectedTab = tab
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .white : .primary.opacity(0.72))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            isSelected ? Color.accentColor : Color.clear,
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.08), in: Capsule())
+    }
+
+    // MARK: - Displays & General タブ
+
+    private var displaysAndGeneralTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            displayAssignmentSection
+            generalAndPermissionsSection
+        }
+    }
 
     private var displayAssignmentSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Displays")
-                    .font(.system(size: 12, weight: .semibold))
+                Text("Monitor Output")
+                    .font(.system(size: 11.5, weight: .semibold))
                 Spacer()
                 Button {
                     viewModel.onRefreshDevicesRequested?()
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 24, height: 24)
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .medium))
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular, in: Circle())
-                .help("Refresh")
+                .foregroundStyle(Color.accentColor)
             }
 
-            HStack(spacing: 8) {
-                monitorStatusBox(
-                    label: "Left",
-                    deviceName: viewModel.deviceDisplayName(for: .left),
-                    isTesting: viewModel.testingSide == .left
+            devicePickerRow(
+                title: "Left (L)",
+                badgeColor: .blue,
+                selection: Binding(
+                    get: { viewModel.settings.leftDeviceUID },
+                    set: { viewModel.setDeviceUID($0, for: .left) }
                 )
-                monitorStatusBox(
-                    label: "Right",
-                    deviceName: viewModel.deviceDisplayName(for: .right),
-                    isTesting: viewModel.testingSide == .right
-                )
-            }
+            )
 
-            VStack(spacing: 8) {
-                devicePickerRow(
-                    title: "Left Output",
-                    selection: Binding(
-                        get: { viewModel.settings.leftDeviceUID },
-                        set: { viewModel.setDeviceUID($0, for: .left) }
-                    )
+            devicePickerRow(
+                title: "Right (R)",
+                badgeColor: .teal,
+                selection: Binding(
+                    get: { viewModel.settings.rightDeviceUID },
+                    set: { viewModel.setDeviceUID($0, for: .right) }
                 )
-                devicePickerRow(
-                    title: "Right Output",
-                    selection: Binding(
-                        get: { viewModel.settings.rightDeviceUID },
-                        set: { viewModel.setDeviceUID($0, for: .right) }
-                    )
-                )
-            }
+            )
 
-            HStack(spacing: 8) {
-                Button {
-                    viewModel.onTestToneRequested?(.left)
-                } label: {
-                    Label("Test L", systemImage: "speaker.wave.2")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular, in: Capsule())
+            HStack(spacing: 6) {
+                testToneButton(side: .left, label: "Test L", color: .blue)
+                testToneButton(side: .right, label: "Test R", color: .teal)
 
                 Button {
-                    viewModel.onTestToneRequested?(.right)
+                    viewModel.onSwapDisplaysRequested?()
                 } label: {
-                    Label("Test R", systemImage: "speaker.wave.2")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular, in: Capsule())
-            }
-
-            Button {
-                viewModel.onSwapDisplaysRequested?()
-            } label: {
-                Label("Swap L / R", systemImage: "arrow.left.arrow.right")
-                    .font(.system(size: 11.5, weight: .medium))
+                    Label(
+                        viewModel.justSwapped ? "Swapped!" : "Swap L ↔ R",
+                        systemImage: viewModel.justSwapped ? "checkmark" : "arrow.left.arrow.right"
+                    )
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(viewModel.justSwapped ? .white : .primary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
+                    .background(
+                        viewModel.justSwapped ? Color.green : Color.primary.opacity(0.1),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular, in: Capsule())
-        }
-        .padding(12)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
 
-    private func monitorStatusBox(label: String, deviceName: String, isTesting: Bool) -> some View {
-        VStack(spacing: 4) {
-            Text(label)
-                .font(.system(size: 11.5, weight: .bold))
-            Text(deviceName)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if isTesting {
-                Text("Playing...")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.accentColor, in: Capsule())
+            if let error = viewModel.testToneError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                    Text(error)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                }
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .padding(.horizontal, 8)
-        .background(
-            Color.primary.opacity(0.06),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(isTesting ? Color.accentColor : Color.clear, lineWidth: 1.5)
-        )
+        .padding(10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func devicePickerRow(title: String, selection: Binding<String?>) -> some View {
-        HStack {
+    private func testToneButton(side: DisplaySide, label: String, color: Color) -> some View {
+        let isTesting = viewModel.testingSide == side
+        return Button {
+            viewModel.onTestToneRequested?(side)
+        } label: {
+            Label(
+                isTesting ? "Playing..." : label,
+                systemImage: isTesting ? "speaker.wave.3.fill" : "speaker.wave.2"
+            )
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(isTesting ? .white : color)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(
+                isTesting ? color : color.opacity(0.14),
+                in: Capsule()
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func devicePickerRow(
+        title: String,
+        badgeColor: Color,
+        selection: Binding<String?>
+    ) -> some View {
+        HStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-            Spacer()
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(badgeColor)
+                .frame(width: 52, alignment: .leading)
+
             Picker(title, selection: selection) {
                 Text("Unassigned").tag(String?.none)
                 ForEach(viewModel.availableDevices) { device in
@@ -175,16 +199,112 @@ public struct SettingsView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(maxWidth: 190)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
-    // MARK: - 音響チューニング
+    private var generalAndPermissionsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(
+                isOn: Binding(
+                    get: { viewModel.settings.routeSystemSounds },
+                    set: { viewModel.setRouteSystemSounds($0) }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Route System Sounds")
+                        .font(.system(size: 11.5, weight: .medium))
+                    Text("Screenshots, alerts & notifications")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(.accentColor)
 
-    private var acousticTuningSection: some View {
+            Toggle(
+                "Launch at Login",
+                isOn: Binding(
+                    get: { viewModel.settings.launchAtLogin },
+                    set: { viewModel.setLaunchAtLogin($0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(.green)
+            .font(.system(size: 11.5, weight: .medium))
+
+            Divider()
+
+            permissionRow(
+                title: "Audio Capture",
+                isGranted: viewModel.audioCaptureGranted,
+                primaryActionTitle: "Open",
+                onPrimaryAction: { viewModel.onOpenAudioCaptureSettings?() }
+            )
+
+            permissionRow(
+                title: "Accessibility",
+                isGranted: viewModel.accessibilityGranted,
+                primaryActionTitle: viewModel.accessibilityGranted ? "Open" : "Allow",
+                onPrimaryAction: {
+                    if viewModel.accessibilityGranted {
+                        viewModel.onOpenAccessibilitySettings?()
+                    } else {
+                        viewModel.onRequestAccessibilityPermission?()
+                    }
+                }
+            )
+        }
+        .padding(10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func permissionRow(
+        title: String,
+        isGranted: Bool,
+        primaryActionTitle: String,
+        onPrimaryAction: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11))
+                .lineLimit(1)
+
+            Spacer()
+
+            Text(isGranted ? "Granted" : "Required")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isGranted ? .green : .orange)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(
+                    (isGranted ? Color.green : Color.orange).opacity(0.16),
+                    in: Capsule()
+                )
+
+            Button(primaryActionTitle) {
+                onPrimaryAction()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(isGranted ? Color.secondary : Color.white)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(
+                isGranted ? Color.primary.opacity(0.1) : Color.accentColor,
+                in: Capsule()
+            )
+        }
+    }
+
+    // MARK: - Audio タブ
+
+    private var tuningSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Tuning")
-                .font(.system(size: 12, weight: .semibold))
+            Text("Audio Tuning")
+                .font(.system(size: 11.5, weight: .semibold))
 
             tuningSliderRow(
                 title: "Stereo Width",
@@ -194,7 +314,7 @@ public struct SettingsView: View {
                     set: { viewModel.setStereoWidth($0) }
                 ),
                 range: 0...1,
-                step: 0.01
+                step: 0.05
             )
 
             tuningSliderRow(
@@ -205,7 +325,7 @@ public struct SettingsView: View {
                     set: { viewModel.setBalance($0) }
                 ),
                 range: -1...1,
-                step: 0.02
+                step: 0.05
             )
 
             tuningSliderRow(
@@ -230,8 +350,8 @@ public struct SettingsView: View {
                 step: 0.5
             )
         }
-        .padding(12)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func tuningSliderRow(
@@ -244,13 +364,14 @@ public struct SettingsView: View {
         VStack(spacing: 4) {
             HStack {
                 Text(title)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 11))
                 Spacer()
                 Text(valueText)
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             Slider(value: value, in: range, step: step)
+                .controlSize(.small)
         }
     }
 
@@ -260,87 +381,5 @@ public struct SettingsView: View {
         }
         let pct = Int((abs(balance) * 100.0).rounded())
         return balance < 0 ? "L \(pct)%" : "R \(pct)%"
-    }
-
-    // MARK: - 一般・プライバシー権限
-
-    private var generalAndPermissionsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("General")
-                .font(.system(size: 12, weight: .semibold))
-
-            Toggle(
-                isOn: Binding(
-                    get: { viewModel.settings.routeSystemSounds },
-                    set: { viewModel.setRouteSystemSounds($0) }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Route System Sounds")
-                        .font(.system(size: 12))
-                    Text("Screenshots, alerts & notifications")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.switch)
-
-            Toggle(
-                "Launch at Login",
-                isOn: Binding(
-                    get: { viewModel.settings.launchAtLogin },
-                    set: { viewModel.setLaunchAtLogin($0) }
-                )
-            )
-            .toggleStyle(.switch)
-            .font(.system(size: 12))
-
-            Divider()
-
-            permissionRow(
-                title: "Audio Capture",
-                isGranted: viewModel.audioCaptureGranted,
-                onOpenSettings: { viewModel.onOpenAudioCaptureSettings?() }
-            )
-
-            permissionRow(
-                title: "Accessibility",
-                isGranted: viewModel.accessibilityGranted,
-                onOpenSettings: { viewModel.onOpenAccessibilitySettings?() }
-            )
-        }
-        .padding(12)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func permissionRow(
-        title: String,
-        isGranted: Bool,
-        onOpenSettings: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 11.5))
-                .lineLimit(1)
-
-            Spacer()
-
-            Text(isGranted ? "Granted" : "Required")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(isGranted ? Color.green : Color.orange)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    (isGranted ? Color.green : Color.orange).opacity(0.16),
-                    in: Capsule()
-                )
-
-            Button("Open Settings", action: onOpenSettings)
-                .font(.system(size: 10.5, weight: .medium))
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .glassEffect(.regular, in: Capsule())
-        }
     }
 }
