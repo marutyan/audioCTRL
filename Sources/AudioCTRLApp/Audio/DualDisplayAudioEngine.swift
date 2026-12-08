@@ -107,7 +107,44 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             return
         }
 
-        let previousDeviceID = stateLock.withLock { $0.lastDrivenDeviceID }
+        let (previousDeviceID, settings, sessions, routings) = stateLock.withLock { state -> (
+            AudioDeviceID,
+            AudioSettings,
+            [AudioAppSession],
+            [String: ResolvedRouting]
+        ) in
+            (state.lastDrivenDeviceID, state.lastSettings, state.lastSessions, state.lastRoutings)
+        }
+
+        let initialSampleRate = Self.readNominalSampleRate(deviceID: outputDevice.id)
+            ?? outputDevice.sampleRate
+        let renderContext = RenderEngineContext(
+            maxSlots: Self.maxSlots,
+            maxFrameChunk: Self.maxFrameChunk,
+            outputSampleRate: initialSampleRate,
+            meterPair: meterPair
+        )
+        renderContext.outputSideRaw.store(side == .left ? 0 : 1, ordering: .relaxed)
+        // 起動直後のスパイクを防ぐため、AudioDeviceStart 前にゲインとパラメーターを反映しておく。
+        applyGlobalParameters(settings: settings, to: renderContext)
+
+        // 旧 Tap を破棄してから新出力を開始するまでの空白時間で OS 側へフル音量素通りしないよう、
+        // 先行してミュート維持用の Global Fallback Tap を張ってから旧側を停止する。
+        let preExcluded: [AudioObjectID] = Self.readSelfProcessObjectID(selfPID: selfPID).map { [$0] } ?? []
+        let preGlobalTap = try? createGlobalFallbackTapHandle(
+            excludedProcessObjectIDs: preExcluded,
+            ringBuffer: renderContext.slot(at: Self.globalSlotIndex).ringBuffer
+        )
+        if let preGlobalTap {
+            let tapSampleRate = Self.readTapSampleRate(tapID: preGlobalTap.tapID) ?? initialSampleRate
+            renderContext.activateSlot(
+                at: Self.globalSlotIndex,
+                gain: 1.0,
+                routing: .stereo,
+                inputSampleRate: tapSampleRate
+            )
+        }
+
         stopLocked()
 
         // 別の外部モニターへ切り替える場合や復旧リトライ時は、10秒タイムアウトを避けるため事前にサンプルレートを再初期化する。
@@ -115,17 +152,6 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         if shouldPreReset {
             Self.resetSampleRateTimeline(deviceID: outputDevice.id)
         }
-
-        let outputSampleRate = Self.readNominalSampleRate(deviceID: outputDevice.id)
-            ?? outputDevice.sampleRate
-
-        let renderContext = RenderEngineContext(
-            maxSlots: Self.maxSlots,
-            maxFrameChunk: Self.maxFrameChunk,
-            outputSampleRate: outputSampleRate,
-            meterPair: meterPair
-        )
-        renderContext.outputSideRaw.store(side == .left ? 0 : 1, ordering: .relaxed)
 
         let clientData = Unmanaged.passUnretained(renderContext).toOpaque()
         var outputIOProcID: AudioDeviceIOProcID?
@@ -136,6 +162,9 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             &outputIOProcID
         )
         guard createIOStatus == noErr, let outputIOProcID else {
+            if let preGlobalTap {
+                destroyTapHandle(preGlobalTap)
+            }
             throw DualDisplayAudioEngineError.ioProcCreationFailed(createIOStatus)
         }
 
@@ -146,14 +175,13 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         }
         guard startStatus == noErr else {
             AudioDeviceDestroyIOProcID(outputDevice.id, outputIOProcID)
+            if let preGlobalTap {
+                destroyTapHandle(preGlobalTap)
+            }
             throw DualDisplayAudioEngineError.deviceStartFailed(startStatus)
         }
 
-        let (settings, sessions, routings) = stateLock.withLock { state -> (
-            AudioSettings,
-            [AudioAppSession],
-            [String: ResolvedRouting]
-        ) in
+        stateLock.withLock { state in
             state.isRunning = true
             state.outputDevice = outputDevice
             state.outputSide = side
@@ -161,10 +189,10 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             state.lastDrivenDeviceID = outputDevice.id
             state.outputIOProcID = outputIOProcID
             state.renderContext = renderContext
-            return (state.lastSettings, state.lastSessions, state.lastRoutings)
+            state.globalTap = preGlobalTap
+            state.lastExcludedPIDObjects = preGlobalTap != nil ? preExcluded : []
         }
 
-        applyGlobalParameters(settings: settings, to: renderContext)
         syncTapsLocked(settings: settings, sessions: sessions, appRoutings: routings)
     }
 
@@ -756,8 +784,8 @@ private final class RenderEngineContext: @unchecked Sendable {
     let outputSampleRate: Double
     let slots: [TapSlotState]
 
-    let leftDisplayGainBits = Atomic<UInt32>(AudioDSP.volumeToLinearGain(0.7).bitPattern)
-    let rightDisplayGainBits = Atomic<UInt32>(AudioDSP.volumeToLinearGain(0.7).bitPattern)
+    let leftDisplayGainBits = Atomic<UInt32>(Float(0.0).bitPattern)
+    let rightDisplayGainBits = Atomic<UInt32>(Float(0.0).bitPattern)
     let stereoWidthBits = Atomic<UInt64>(Double(1.0).bitPattern)
     let balanceBits = Atomic<UInt64>(Double(0.0).bitPattern)
     let leftDelayMsBits = Atomic<UInt64>(Double(0.0).bitPattern)
@@ -767,7 +795,7 @@ private final class RenderEngineContext: @unchecked Sendable {
 
     let meterPair: AtomicMeterPair
     let callbackCount = Atomic<UInt64>(0)
-    var smoothedScale: Float = 0.343
+    var smoothedScale: Float = 0.0
 
     // 出力 IOProc スレッド専用の事前確保済みスクラッチバッファとディレイライン。
     let readScratch: UnsafeMutablePointer<Float>

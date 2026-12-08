@@ -29,6 +29,7 @@ public final class AppCoordinator {
     private var startingPairKey: String?
     private var failedPairKey: String?
     private var lastAssignedPairKey: String?
+    private var manualSideOverrideInFollow: DisplaySide?
     private var lastObservedCallbackCount: UInt64 = 0
     private var stalledTickCount: Int = 0
     private var recoveryAttemptedForKey: String?
@@ -37,8 +38,8 @@ public final class AppCoordinator {
     private var saveTask: Task<Void, Never>?
     private var hasStarted = false
 
-    /// 音量キー1ステップあたりの増減幅（macOS 標準の16段階に相当）。
-    private static let volumeStep: Double = 1.0 / 16.0
+    /// 音量キー1ステップあたりの増減幅（32段階、約 3.125% 刻み）。
+    private static let volumeStep: Double = 1.0 / 32.0
 
     /// コーディネータを初期化する。
     public init(settingsStore: AppSettingsStore = AppSettingsStore()) {
@@ -251,9 +252,11 @@ public final class AppCoordinator {
             PermissionsManager.openAccessibilitySettings()
         }
 
-        viewModel.onSelectActiveSide = { [weak self] _ in
-            self?.failedPairKey = nil
-            self?.evaluateEngineAndRouting()
+        viewModel.onSelectActiveSide = { [weak self] side in
+            guard let self else { return }
+            self.manualSideOverrideInFollow = side
+            self.failedPairKey = nil
+            self.evaluateEngineAndRouting()
         }
 
         viewModel.onOpenAccessibilitySettings = {
@@ -296,6 +299,9 @@ public final class AppCoordinator {
         if newPairKey != lastAssignedPairKey {
             lastAssignedPairKey = newPairKey
             failedPairKey = nil
+        }
+        if newSettings.mode == .stereo {
+            manualSideOverrideInFollow = nil
         }
         windowTracker.mode = newSettings.mode
         windowTracker.swapDisplays = newSettings.swapDisplays
@@ -350,10 +356,35 @@ public final class AppCoordinator {
         currentSnapshot = snapshot
         viewModel.activeVolumeTarget = snapshot.volumeTarget
         if viewModel.settings.mode == .windowFollow && snapshot.volumeTarget != previousTarget {
-            evaluateEngineAndRouting()
+            if !areBothDisplaysPlayingAudio() {
+                manualSideOverrideInFollow = nil
+                evaluateEngineAndRouting()
+            } else {
+                syncEngineAndViewModelApps()
+            }
         } else {
             syncEngineAndViewModelApps()
         }
+    }
+
+    /// 左右双方のディスプレイに配置されたアプリが同時に音声セッションを持っているかを返す。
+    private func areBothDisplaysPlayingAudio() -> Bool {
+        var hasLeft = false
+        var hasRight = false
+        for session in currentSessions {
+            switch currentSnapshot.appRoutings[session.parentPID] {
+            case .leftOnly:
+                hasLeft = true
+            case .rightOnly:
+                hasRight = true
+            case .stereo, .none:
+                break
+            }
+            if hasLeft && hasRight {
+                return true
+            }
+        }
+        return false
     }
 
     private func handleNowPlayingChanged(_ info: NowPlayingInfo?) {
@@ -368,15 +399,21 @@ public final class AppCoordinator {
             rightUID: settings.rightDeviceUID
         )
 
-        // 選択中の側（Manual は activeDisplaySide、Follow はウィンドウ位置）に対応する出力デバイスを決定する
+        // 選択中の側（Manual は activeDisplaySide、Follow は UI 手動指定・両側再生維持・ウィンドウ位置）に対応する出力デバイスを決定する
         let desiredSide: DisplaySide = switch settings.mode {
         case .stereo:
             settings.activeDisplaySide
         case .windowFollow:
-            switch currentSnapshot.volumeTarget {
-            case .leftDisplay: .left
-            case .rightDisplay: .right
-            case .master: viewModel.activeOutputSide
+            if let override = manualSideOverrideInFollow {
+                override
+            } else if areBothDisplaysPlayingAudio() {
+                viewModel.activeOutputSide
+            } else {
+                switch currentSnapshot.volumeTarget {
+                case .leftDisplay: .left
+                case .rightDisplay: .right
+                case .master: viewModel.activeOutputSide
+                }
             }
         }
 

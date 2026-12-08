@@ -62,13 +62,14 @@
 2. **Follow モード（`OperationMode.windowFollow`）**
    - 最前面ウィンドウ（`layer == 0 && isOnScreen && !isMinimized`）の中心座標 `(centerX, centerY)` が左右どちらのディスプレイ領域に含まれるかを判定し、出力先を自動で切り替える。
    - ウィンドウ位置が左右どちらの外部ディスプレイにも属さない場合（`.master`）は直前の出力側を維持する。
+   - **両側同時再生時の出力維持と UI 直接切替**: 左右双方のディスプレイに配置されたアプリが同時に音声セッションを持っている場合は、ウィンドウ移動による自動切替を行わず現在のアクティブ出力側を維持する。UI の Left/Right カードから直接選択した場合は、即座に出力先を切り替え、その手動指定を保持する。
 
 ### 3.2 音量制御（左右同期 ＋ UI 個別調整）
 
 1. **基本同期動作**
    - ポップオーバーの **Master スライダー** および **キーボード音量キー（F11 / F12）** を操作すると、`AudioSettings.setSynchronizedVolume(_:)` により `masterVolume`・`leftVolume`・`rightVolume` がすべて同じ値へ同期更新される。
    - キーボード音量キーは現在のアクティブ側音量（`activeOutputSide == .left ? leftVolume : rightVolume`）を基準に増減する。
-   - 1 ステップは `1.0 / 16.0`（16 段階）、`Option + Shift` 併用時は `1.0 / 64.0`（1/4 ステップ）で調整する。
+   - 1 ステップは `1.0 / 32.0`（32 段階、約 3.125% 刻み）、`Option + Shift` 併用時は `1.0 / 128.0`（1/4 ステップ、約 0.78% 刻み）で調整する。
 2. **UI 個別調整**
    - Left / Right カード内のスライダーを操作した場合のみ、`AudioSettings.setIndividualVolume(_:for:)` により対象側の音量（`leftVolume` または `rightVolume`）だけが独立して変更される。
    - 個別調整後に再び Master スライダーやキーボード音量キーを操作すると、左右音量は再び揃う。
@@ -76,8 +77,8 @@
    - 実効ゲインは二重減衰を避けるため `masterGain * sideGain` の掛け算を行わず、出力先側ごとに単一で適用する：
      - 左側: `AudioDSP.effectiveGain(volume: leftVolume, muted: masterMuted || leftMuted)`
      - 右側: `AudioDSP.effectiveGain(volume: rightVolume, muted: masterMuted || rightMuted)`
-4. **音量カーブ（三乗カーブ）**
-   - `AudioDSP.volumeToLinearGain(_:)` は `0.0` 以下で厳密に `0.0`、`1.0` 以上で厳密に `1.0`、中間は `Float(volume * volume * volume)` を返す（`50% -> 0.125 / -18 dB`、`70% -> 0.343`）。
+4. **音量カーブ（-36 dB 対数カーブ）**
+   - `AudioDSP.volumeToLinearGain(_:)` は `0.0` 以下で厳密に `0.0`、`1.0` 以上で厳密に `1.0`、中間は `minGainDecibels = -36.0` の対数カーブ（`10^(-36*(1-volume)/20)`）を返す（`50% -> 約 0.1259 / -18 dB`、`25% -> 約 0.0447 / -27 dB`）。低音量域の下限を確保しつつ 50% 付近の音量を抑えている。
 
 ### 3.3 ディスプレイの左右識別・個体識別の仕様と制約
 
@@ -108,7 +109,8 @@
 - macOS 27.3 では Process Tap と物理出力デバイスを同一 Aggregate Device に同居させると出力コールバックが駆動しないため、**Tap 専用プライベート Aggregate Device（入力側）** と **物理出力デバイス（出力側）** を `LockFreeRingBuffer` で分離する。
 - 最大 32 スロット（`0`: 他プロセス取りこぼし防止の Global Fallback Tap、自プロセス PID は除外 / `1...31`: 個別アプリ Tap）。
 - 1 台 2ch ステレオ出力のため、全スロットの入力は `AudioDSP.routeAndMix(..., routing: .leftOnly, stereoWidth: 1.0, balance: balance)` により `mixCh0`（L）/ `mixCh1`（R）へ加算する。入力と出力のサンプルレートが異なる場合は線形補間リサンプリングを行う。
-- 出力時は `targetScale` に対して 1-pole スムージング（係数 `0.005`）を適用し、`AudioDSP.softLimit`（`tanh`）を通して出力バッファ（interleaved / non-interleaved 両対応）へ書き込む。
+- 出力時は `targetScale` に対して 1-pole スムージング（係数 `0.005`、初期値 `0.0` からのフェードイン）を適用し、`AudioDSP.softLimit`（`tanh`）を通して出力バッファ（interleaved / non-interleaved 両対応）へ書き込む。
+- 切替時の一瞬の音量スパイクや OS 素通り音漏れを防ぐため、`AudioDeviceStart` より前に新 `RenderEngineContext` へ現在の音量ゲインを適用し、さらに旧側を停止する前にミュート維持用の先行 Global Fallback Tap を張ってから旧出力を破棄する。
 
 ### 4.2 先行サンプルレートリセットと IO 停止検知・自動復旧
 
