@@ -60,12 +60,12 @@ private final class MediaRemoteBridge: @unchecked Sendable {
 
     private typealias GetNowPlayingInfoFn = @convention(c) (
         DispatchQueue,
-        @convention(block) @Sendable (CFDictionary?) -> Void
+        @escaping @convention(block) @Sendable (CFDictionary?) -> Void
     ) -> Void
 
     private typealias GetNowPlayingClientFn = @convention(c) (
         DispatchQueue,
-        @convention(block) @Sendable (UnsafeRawPointer?) -> Void
+        @escaping @convention(block) @Sendable (UnsafeRawPointer?) -> Void
     ) -> Void
 
     private typealias GetClientBundleIdentifierFn = @convention(c) (
