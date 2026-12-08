@@ -12,24 +12,21 @@ public struct MenuBarPopoverView: View {
     }
 
     public var body: some View {
-        GlassEffectContainer(spacing: 12) {
-            VStack(spacing: 12) {
+        GlassEffectContainer(spacing: 10) {
+            VStack(spacing: 10) {
                 headerBar
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    if viewModel.isShowingSettings {
-                        SettingsView(viewModel: viewModel)
-                            .transition(.opacity)
-                    } else {
-                        mainContent
-                            .transition(.opacity)
-                    }
+                if viewModel.isShowingSettings {
+                    SettingsView(viewModel: viewModel)
+                        .transition(.opacity)
+                } else {
+                    mainContent
+                        .transition(.opacity)
                 }
-                .frame(maxHeight: 500)
             }
-            .padding(14)
+            .padding(12)
         }
-        .frame(width: 360)
+        .frame(width: 380)
         .background(
             .regularMaterial,
             in: RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -96,15 +93,19 @@ public struct MenuBarPopoverView: View {
     // MARK: - メインコンテンツ
 
     private var mainContent: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
+            if !viewModel.accessibilityGranted {
+                accessibilityPromptBanner
+            }
+
             if viewModel.isBypassed {
                 bypassBanner
             }
 
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 modeSegmentedControl
 
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     DisplaySpeakerCard(
                         side: .left,
                         title: "Left",
@@ -174,19 +175,77 @@ public struct MenuBarPopoverView: View {
         )
     }
 
-    private var modeSegmentedControl: some View {
-        Picker(
-            "Mode",
-            selection: Binding(
-                get: { viewModel.settings.mode },
-                set: { viewModel.setMode($0) }
-            )
-        ) {
-            Text("Stereo").tag(OperationMode.stereo)
-            Text("Follow").tag(OperationMode.windowFollow)
+    private var accessibilityPromptBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "keyboard")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            Text("Allow Accessibility for keyboard volume keys.")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button {
+                viewModel.onRequestAccessibilityPermission?()
+            } label: {
+                Text("Allow")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor, in: Capsule())
+            }
+            .buttonStyle(.plain)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private var modeSegmentedControl: some View {
+        HStack(spacing: 4) {
+            modeSegmentButton(
+                title: "Stereo",
+                systemImage: "hifispeaker.2.fill",
+                mode: .stereo
+            )
+            modeSegmentButton(
+                title: "Follow",
+                systemImage: "rectangle.split.2x1.fill",
+                mode: .windowFollow
+            )
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.08), in: Capsule())
+    }
+
+    private func modeSegmentButton(
+        title: String,
+        systemImage: String,
+        mode: OperationMode
+    ) -> some View {
+        let isSelected = viewModel.settings.mode == mode
+        return Button {
+            viewModel.setMode(mode)
+        } label: {
+            Label(title, systemImage: systemImage)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.8))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(
+                    isSelected ? Color.blue : Color.clear,
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private var masterVolumeCard: some View {
@@ -261,26 +320,23 @@ public struct MenuBarPopoverView: View {
                         }
                     }
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: 150)
             }
         }
     }
 
     private var emptyAppsView: some View {
-        VStack(spacing: 5) {
+        HStack(spacing: 8) {
             Image(systemName: "speaker.slash")
-                .font(.system(size: 16))
+                .font(.system(size: 13))
                 .foregroundStyle(.secondary)
             Text("No active audio apps")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-            Text("Play audio in any app to control it here.")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.vertical, 12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - フッター
@@ -330,12 +386,13 @@ private struct DisplaySpeakerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
+                let badgeColor: Color = side == .left ? .blue : .teal
                 Text(side == .left ? "L" : "R")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(isWindowFollowActive ? .white : .primary)
+                    .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
                     .background(
-                        isWindowFollowActive ? Color.accentColor : Color.primary.opacity(0.12),
+                        isWindowFollowActive ? Color.accentColor : badgeColor.opacity(0.85),
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
 
@@ -347,7 +404,7 @@ private struct DisplaySpeakerCard: View {
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(.middle)
                 }
 
                 Spacer(minLength: 4)

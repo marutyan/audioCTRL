@@ -28,6 +28,11 @@ public final class MediaKeyInterceptor: @unchecked Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
+    /// イベントタップが現在有効に稼働しているかどうか。
+    public var isRunning: Bool {
+        state.withLock { $0.eventTap != nil }
+    }
+
     /// `true` の場合、メディアキーイベントを消費せずシステムへそのまま透過する。
     public var isBypassed: Bool {
         get { state.withLock { $0.isBypassed } }

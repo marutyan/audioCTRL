@@ -129,7 +129,10 @@ public final class AppCoordinator {
         }
         nowPlayingMonitor.start()
 
-        // 5. キーボード音量キー横取り
+        // 5. キーボード音量キー横取り（未許可時は起動時に標準ポップアップで権限要求）
+        if !PermissionsManager.isAccessibilityTrusted() {
+            PermissionsManager.requestAccessibilityPermission()
+        }
         mediaKeyInterceptor.onAction = { [weak self] action in
             Task { @MainActor [weak self] in
                 self?.handleMediaKey(action)
@@ -137,7 +140,7 @@ public final class AppCoordinator {
         }
         mediaKeyInterceptor.start()
 
-        // 6. メーター更新ループ（約 15Hz）
+        // 6. メーター更新ループ（約 15Hz）＆権限付与後の自動タップ復旧
         meterTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(66))
@@ -150,7 +153,11 @@ public final class AppCoordinator {
                     self.viewModel.leftMeterLevel = 0
                     self.viewModel.rightMeterLevel = 0
                 }
-                self.viewModel.accessibilityGranted = PermissionsManager.isAccessibilityTrusted()
+                let trusted = PermissionsManager.isAccessibilityTrusted()
+                self.viewModel.accessibilityGranted = trusted
+                if trusted && !self.mediaKeyInterceptor.isRunning {
+                    self.mediaKeyInterceptor.start()
+                }
             }
         }
     }
@@ -167,19 +174,30 @@ public final class AppCoordinator {
         viewModel.onSwapDisplaysRequested = { [weak self] in
             guard let self else { return }
             self.failedPairKey = nil
+            self.viewModel.testToneError = nil
             var next = self.viewModel.settings
             let oldLeft = next.leftDeviceUID
             next.leftDeviceUID = next.rightDeviceUID
             next.rightDeviceUID = oldLeft
             next.swapDisplays.toggle()
             self.viewModel.settings = next
+            self.viewModel.justSwapped = true
             self.handleSettingsChanged(next)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1200))
+                self?.viewModel.justSwapped = false
+            }
         }
 
         viewModel.onRefreshDevicesRequested = { [weak self] in
             guard let self else { return }
             self.failedPairKey = nil
+            self.viewModel.testToneError = nil
             self.handleDevicesChanged(self.deviceManager.refreshDevices())
+        }
+
+        viewModel.onRequestAccessibilityPermission = {
+            PermissionsManager.requestAccessibilityPermission()
         }
 
         viewModel.onOpenAccessibilitySettings = {
@@ -235,9 +253,7 @@ public final class AppCoordinator {
             failedPairKey = nil
         }
         currentDevices = devices
-        viewModel.availableDevices = devices.map {
-            AudioOutputDeviceItem(id: $0.uid, name: $0.name, channelCount: $0.channelCount)
-        }
+        viewModel.availableDevices = Self.disambiguatedDeviceItems(from: devices)
 
         // 初回起動時など UID 未設定なら、内蔵スピーカー以外の2ch以上出力デバイスを自動仮割り当てする
         var settings = viewModel.settings
@@ -575,14 +591,38 @@ public final class AppCoordinator {
 
         testToneTask?.cancel()
         viewModel.testingSide = side
+        viewModel.testToneError = nil
 
         let frequency: Double = side == .left ? 440.0 : 523.25
         testToneTask = Task { [weak self] in
             guard let self else { return }
-            await self.deviceManager.playTestTone(deviceID: device.id, frequency: frequency)
+            let succeeded = await self.deviceManager.playTestTone(deviceID: device.id, frequency: frequency)
             if !Task.isCancelled {
                 self.viewModel.testingSide = nil
+                if !succeeded {
+                    let sideLabel = side == .left ? "Left" : "Right"
+                    self.viewModel.testToneError = "\(sideLabel) display did not respond to audio."
+                }
             }
+        }
+    }
+
+    /// 同名デバイスが複数ある場合、UID 順で `#1`, `#2` を付与した UI 表示用アイテム一覧を返す。
+    private static func disambiguatedDeviceItems(from devices: [AudioOutputDevice]) -> [AudioOutputDeviceItem] {
+        let grouped = Dictionary(grouping: devices, by: { $0.name })
+        var suffixByUID: [String: String] = [:]
+        for (name, group) in grouped where group.count > 1 {
+            let sorted = group.sorted { $0.uid < $1.uid }
+            for (index, dev) in sorted.enumerated() {
+                suffixByUID[dev.uid] = "\(name) #\(index + 1)"
+            }
+        }
+        return devices.map { device in
+            AudioOutputDeviceItem(
+                id: device.uid,
+                name: suffixByUID[device.uid] ?? device.name,
+                channelCount: device.channelCount
+            )
         }
     }
 

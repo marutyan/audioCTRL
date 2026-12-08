@@ -28,9 +28,9 @@ final class AudioCTRLAppDelegate: NSObject, NSApplicationDelegate {
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
 
-    private static let panelWidth: CGFloat = 360
+    private static let panelWidth: CGFloat = 380
     private static let minPanelHeight: CGFloat = 260
-    private static let maxPanelHeight: CGFloat = 560
+    private static let maxPanelHeight: CGFloat = 580
     private static let screenMargin: CGFloat = 12
 
     func applicationDidFinishLaunching(_ notification: Notification) {

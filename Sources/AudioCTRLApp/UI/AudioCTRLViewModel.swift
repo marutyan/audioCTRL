@@ -97,6 +97,10 @@ public final class AudioCTRLViewModel {
     public var isShowingSettings: Bool
     /// テスト音再生中のディスプレイ側。
     public var testingSide: DisplaySide?
+    /// テスト音再生失敗時のメッセージ。
+    public var testToneError: String?
+    /// 左右入替直後の視覚フィードバックフラグ。
+    public var justSwapped: Bool = false
     /// アクセシビリティ権限が付与されているかどうか。
     public var accessibilityGranted: Bool
     /// システムオーディオ録音権限が付与されているかどうか。
@@ -114,6 +118,8 @@ public final class AudioCTRLViewModel {
     public var onOpenAccessibilitySettings: (() -> Void)?
     /// システムオーディオ録音権限設定を開くよう要求するコールバック。
     public var onOpenAudioCaptureSettings: (() -> Void)?
+    /// アクセシビリティ権限プロンプトを直接表示するよう要求するコールバック。
+    public var onRequestAccessibilityPermission: (() -> Void)?
     /// ログイン時自動起動の切り替えを要求するコールバック。
     public var onToggleLaunchAtLogin: ((Bool) -> Void)?
     /// アプリケーション終了を要求するコールバック。
