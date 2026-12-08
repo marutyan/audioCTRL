@@ -257,6 +257,7 @@ public final class AppCoordinator {
             self.manualSideOverrideInFollow = side
             self.failedPairKey = nil
             self.evaluateEngineAndRouting()
+            self.scheduleSave(self.viewModel.settings)
         }
 
         viewModel.onOpenAccessibilitySettings = {
@@ -347,8 +348,15 @@ public final class AppCoordinator {
     }
 
     private func handleSessionsChanged(_ sessions: [AudioAppSession]) {
+        let wasBothPlaying = areBothDisplaysPlayingAudio()
         currentSessions = sessions
-        syncEngineAndViewModelApps()
+        let isBothPlaying = areBothDisplaysPlayingAudio()
+        if viewModel.settings.mode == .windowFollow && wasBothPlaying && !isBothPlaying {
+            manualSideOverrideInFollow = nil
+            evaluateEngineAndRouting()
+        } else {
+            syncEngineAndViewModelApps()
+        }
     }
 
     private func handleSnapshotChanged(_ snapshot: WindowTrackingSnapshot) {
@@ -463,16 +471,14 @@ public final class AppCoordinator {
         // 同じデバイスで既に失敗済みの場合は無限リトライせずバイパス表示を維持する
         if failedPairKey == targetKey {
             viewModel.isBypassed = true
-            viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Refresh."
+            viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Retry."
             mediaKeyInterceptor.isBypassed = true
-            syncSystemAndDefaultOutputDevices(preferredDeviceID: target.device.id)
             syncEngineAndViewModelApps()
             return
         }
 
         // 既に同じデバイスを起動中なら完了を待つ
         if startingPairKey == targetKey {
-            syncSystemAndDefaultOutputDevices(preferredDeviceID: target.device.id)
             syncEngineAndViewModelApps()
             return
         }
@@ -512,9 +518,8 @@ public final class AppCoordinator {
                     self.startingPairKey = nil
                     self.activePairKey = nil
                     self.failedPairKey = targetKey
-                    self.syncSystemAndDefaultOutputDevices(preferredDeviceID: targetDevice.id)
                     self.viewModel.isBypassed = true
-                    self.viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Refresh."
+                    self.viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Retry."
                     self.mediaKeyInterceptor.isBypassed = true
                     self.syncEngineAndViewModelApps()
                 }
@@ -642,17 +647,15 @@ public final class AppCoordinator {
 
         viewModel.activeApps = appItems
 
-        if audioEngine.isRunning {
-            let engine = audioEngine
-            let sessionsSnapshot = currentSessions
-            let routingsSnapshot = routingsBySessionID
-            engineQueue.async {
-                engine.updateState(
-                    settings: settings,
-                    sessions: sessionsSnapshot,
-                    appRoutings: routingsSnapshot
-                )
-            }
+        let engine = audioEngine
+        let sessionsSnapshot = currentSessions
+        let routingsSnapshot = routingsBySessionID
+        engineQueue.async {
+            engine.updateState(
+                settings: settings,
+                sessions: sessionsSnapshot,
+                appRoutings: routingsSnapshot
+            )
         }
     }
 

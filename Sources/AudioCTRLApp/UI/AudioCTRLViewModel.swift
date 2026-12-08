@@ -172,7 +172,6 @@ public final class AudioCTRLViewModel {
         settings.activeDisplaySide = side
         activeOutputSide = side
         onSelectActiveSide?(side)
-        onSettingsChanged?(settings)
     }
 
     /// マスター音量を更新して左右音量も同期させ、設定変更を通知する。

@@ -28,7 +28,7 @@
 | --- | --- |
 | `Models.swift` | 動作モード（`OperationMode`）、左右定義（`DisplaySide`）、ルーティング結果（`ResolvedRouting`）、設定モデル（`AudioSettings`：同期音量更新 `setSynchronizedVolume` / 個別音量更新 `setIndividualVolume`・欠損キー安全デコード）を定義する。 |
 | `AppSettingsStore.swift` | `AudioSettings` を `~/Library/Application Support/AudioCTRL/settings.json` へアトミックに永続化する `actor`。 |
-| `Audio/AudioDSP.swift` | 三乗音量カーブ（`volumeToLinearGain`）、ミュート統合（`effectiveGain`）、左右バランス・クロスフィード・ルーティング（`routeAndMix`）、`tanh` ソフトリミッター（`softLimit`）、最大 50ms 遅延補正（`DelayLine`）を提供する。 |
+| `Audio/AudioDSP.swift` | -36 dB 対数音量カーブ（`volumeToLinearGain`）、ミュート統合（`effectiveGain`）、左右バランス・クロスフィード・ルーティング（`routeAndMix`）、`tanh` ソフトリミッター（`softLimit`）、最大 50ms 遅延補正（`DelayLine`）を提供する。 |
 | `Audio/LockFreeRingBuffer.swift` | 2ch インターリーブ `Float` 用ロックフリー SPSC（単一生産者・単一消費者）リングバッファ。アンダーラン時の滑らかなフェードアウトとオーバーラン時の最新フレーム優先破棄を行う。 |
 | `Window/DisplayGeometryManager.swift` | ディスプレイ矩形配列から X 座標最小を左、最大を右として `DisplayBounds` を解決する。 |
 | `Window/WindowRoutingEngine.swift` | アクティブウィンドウの中心座標と手動上書き設定（`AppRoutingOverride`）から、アプリ別ルーティングと音量キー操作対象を判定する。 |
@@ -161,8 +161,9 @@
 | --- | --- | --- |
 | B案（単一出力切替＋自動サンプルレート復旧）実装 | `done` | `DualDisplayAudioEngine.swift`, PR #8 |
 | 高コントラスト Liquid Glass HUD・音量キー 1/4 ステップ | `done` | `VolumeHUDPanel.swift`, PR #9 |
-| 三乗音量カーブ・左右同期＋UI個別音量・二重減衰解消 | `done` | `AudioDSP.swift`, `Models.swift`, `AudioCTRLViewModel.swift` |
+| -36 dB 対数音量カーブ・左右同期＋UI個別音量・二重減衰解消 | `done` | `AudioDSP.swift`, `Models.swift`, `AudioCTRLViewModel.swift` |
 | 片側未割り当て自動補完・IO停止検知自動復旧・既定出力追従 | `done` | `AppCoordinator.swift`, PR #12 |
 | `Swap L ↔ R` 二重反転防止（`swapDisplays` 正規化） | `done` | `AppCoordinator.swift` |
 | 本仕様書と実コードの並列デバッグ＆クロスレビュー | `done` | 3 領域独立レビュー完了・重大 4 件を修正 |
 | `Apple Development` 固定署名・先行リセット・切替競合・バイパス UI 修正 | `done` | `build-app.sh`, `DualDisplayAudioEngine.swift`, `AppCoordinator.swift`, `MenuBarPopoverView.swift` |
+| 32 段階音量刻み・スパイク防止・両側再生維持 UX・全体デバッグ重大修正 | `done` | `AppCoordinator.swift`, `DualDisplayAudioEngine.swift`, `AudioCTRLViewModel.swift` |
