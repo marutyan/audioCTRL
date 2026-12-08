@@ -25,7 +25,7 @@ public struct QuadSample: Sendable, Equatable {
 
 /// 純粋関数ベースのオーディオ DSP ミキサー群。
 public enum AudioDSP {
-    /// 正規化音量（`0.0...1.0`）を二乗カーブ（`volume * volume`、例: `0.5 -> 0.25 (-12 dB)`）でリニアゲインへ変換する。
+    /// 正規化音量（`0.0...1.0`）を三乗カーブ（`volume^3`、例: `0.5 -> 0.125 (-18 dB)`）でリニアゲインへ変換する。
     /// `0.0` 以下は厳密に `0.0`、`1.0` 以上は厳密に `1.0` を返す。
     public static func volumeToLinearGain(_ volume: Double) -> Float {
         if volume <= 0.0 || !volume.isFinite {
@@ -34,7 +34,7 @@ public enum AudioDSP {
         if volume >= 1.0 {
             return 1.0
         }
-        return Float(volume * volume)
+        return Float(volume * volume * volume)
     }
 
     /// ミュート状態を考慮した実効リニアゲインを返す。

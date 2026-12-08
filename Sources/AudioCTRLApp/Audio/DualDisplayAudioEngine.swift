@@ -745,7 +745,7 @@ private final class RenderEngineContext: @unchecked Sendable {
     let outputSideRaw = Atomic<UInt32>(0)
 
     let meterPair: AtomicMeterPair
-    var smoothedScale: Float = 0.49
+    var smoothedScale: Float = 0.343
 
     // 出力 IOProc スレッド専用の事前確保済みスクラッチバッファとディレイライン。
     let readScratch: UnsafeMutablePointer<Float>
@@ -853,7 +853,7 @@ private final class RenderEngineContext: @unchecked Sendable {
     }
 }
 
-/// 出力 4ch Aggregate Device 用 C 呼び出し規約 IOProc（ロック・ヒープ確保・ARC なし）。
+/// 出力 2ch ステレオデバイス用 C 呼び出し規約 IOProc（ロック・ヒープ確保・ARC なし）。
 private let outputRenderIOProc: AudioDeviceIOProc = {
     _, _, _, _, outOutputData, _, clientData in
     guard let clientData else { return noErr }
@@ -869,11 +869,9 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
     let masterGain = Float(bitPattern: context.masterGainBits.load(ordering: .relaxed))
     let leftDisplayGain = Float(bitPattern: context.leftDisplayGainBits.load(ordering: .relaxed))
     let rightDisplayGain = Float(bitPattern: context.rightDisplayGainBits.load(ordering: .relaxed))
-    let stereoWidth = Double(bitPattern: context.stereoWidthBits.load(ordering: .relaxed))
     let balance = Double(bitPattern: context.balanceBits.load(ordering: .relaxed))
     let leftDelayMs = Double(bitPattern: context.leftDelayMsBits.load(ordering: .relaxed))
     let rightDelayMs = Double(bitPattern: context.rightDelayMsBits.load(ordering: .relaxed))
-    let swap = context.swapDisplays.load(ordering: .relaxed)
 
     if context.delayCh0.delayMs != leftDelayMs {
         context.delayCh0.setDelay(ms: leftDelayMs)
@@ -894,17 +892,14 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
         for i in 0..<chunkFrames {
             context.mixCh0[i] = 0.0
             context.mixCh1[i] = 0.0
-            context.mixCh2[i] = 0.0
-            context.mixCh3[i] = 0.0
         }
 
-        // アクティブな全 Tap スロットを読み出し、リサンプリング・ルーティング・ミキシングを行う。
+        // アクティブな全 Tap スロットを読み出し、リサンプリング・バランス・ミキシングを行う。
         for slotIndex in 0..<context.maxSlots {
             let slot = context.slots[slotIndex]
             guard slot.isActive.load(ordering: .acquiring) else { continue }
 
             let appGain = Float(bitPattern: slot.gainBits.load(ordering: .relaxed))
-            let routing = RenderEngineContext.decodeRouting(slot.routingRaw.load(ordering: .relaxed))
             let inSampleRate = Double(bitPattern: slot.inputSampleRateBits.load(ordering: .relaxed))
 
             let needsResample = abs(inSampleRate - context.outputSampleRate) > 1.0 && inSampleRate > 0.0
@@ -916,14 +911,12 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
                     let routed = AudioDSP.routeAndMix(
                         left: inL,
                         right: inR,
-                        routing: routing,
-                        stereoWidth: stereoWidth,
+                        routing: .leftOnly,
+                        stereoWidth: 1.0,
                         balance: balance
                     )
                     context.mixCh0[i] += routed.ch0
                     context.mixCh1[i] += routed.ch1
-                    context.mixCh2[i] += routed.ch2
-                    context.mixCh3[i] += routed.ch3
                 }
             } else {
                 // 入力と出力のサンプルレートが異なる場合は線形補間リサンプリングを行う。
