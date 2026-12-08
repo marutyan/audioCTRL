@@ -4,7 +4,7 @@ import Testing
 
 @Suite("AudioDSP と DelayLine のテスト")
 struct AudioDSPTests {
-    @Test("音量→リニアゲイン変換が境界で厳密な 0.0 / 1.0 を返し、中間で三乗カーブに従うこと")
+    @Test("音量→リニアゲイン変換が境界で厳密な 0.0 / 1.0 を返し、中間で -36dB 対数カーブに従うこと")
     func volumeToLinearGain() {
         // 境界条件: 0.0以下は厳密に0.0、1.0以上は厳密に1.0
         #expect(AudioDSP.volumeToLinearGain(0.0) == 0.0)
@@ -13,13 +13,13 @@ struct AudioDSPTests {
         #expect(AudioDSP.volumeToLinearGain(1.0) == 1.0)
         #expect(AudioDSP.volumeToLinearGain(1.5) == 1.0)
 
-        // 中間値: 三乗カーブ volume^3 (0.25 -> 0.015625, 0.5 -> 0.125, 0.75 -> 0.421875)
+        // 中間値: -36dB 対数カーブ (0.25 -> 10^-1.35 ≈ 0.04466836, 0.5 -> 10^-0.9 ≈ 0.12589254, 0.75 -> 10^-0.45 ≈ 0.35481339)
         let gainQuarter = AudioDSP.volumeToLinearGain(0.25)
         let gainHalf = AudioDSP.volumeToLinearGain(0.5)
         let gainThreeQuarters = AudioDSP.volumeToLinearGain(0.75)
-        #expect(abs(gainQuarter - 0.015625) < 1e-6)
-        #expect(abs(gainHalf - 0.125) < 1e-6)
-        #expect(abs(gainThreeQuarters - 0.421875) < 1e-6)
+        #expect(abs(gainQuarter - 0.04466836) < 1e-5)
+        #expect(abs(gainHalf - 0.12589254) < 1e-5)
+        #expect(abs(gainThreeQuarters - 0.35481339) < 1e-5)
 
         // 単調増加性とミュート処理
         #expect(gainQuarter > 0.0 && gainQuarter < gainHalf)
