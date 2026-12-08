@@ -15,6 +15,10 @@ let package = Package(
         .executable(
             name: "AudioCTRLApp",
             targets: ["AudioCTRLApp"]
+        ),
+        .executable(
+            name: "AudioCTRLPoC",
+            targets: ["AudioCTRLPoC"]
         )
     ],
     targets: [
@@ -23,6 +27,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "AudioCTRLApp",
+            dependencies: ["AudioCTRLCore"]
+        ),
+        .executableTarget(
+            name: "AudioCTRLPoC",
             dependencies: ["AudioCTRLCore"]
         ),
         .testTarget(
