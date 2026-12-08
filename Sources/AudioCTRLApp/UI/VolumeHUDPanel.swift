@@ -116,7 +116,7 @@ public final class VolumeHUDController {
 /// Liquid Glass カプセルを用いた音量 HUD の SwiftUI ビュー。
 private struct VolumeHUDView: View {
     let state: VolumeHUDState
-    private let segmentCount = 16
+    private let segmentCount = 32
 
     var body: some View {
         GlassEffectContainer {
@@ -141,14 +141,22 @@ private struct VolumeHUDView: View {
                             .foregroundStyle(state.isMuted ? Color.red : Color.white)
                     }
 
-                    HStack(spacing: 3) {
+                    HStack(spacing: 2) {
+                        let rawProgress = state.isMuted ? 0.0 : state.volume * Double(segmentCount)
                         ForEach(0..<segmentCount, id: \.self) { index in
-                            let filledCount = state.isMuted ? 0 : Int((state.volume * Double(segmentCount)).rounded())
-                            let isFilled = index < filledCount
-
-                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                .fill(segmentColor(isFilled: isFilled))
-                                .frame(height: 8)
+                            let fillRatio = min(max(rawProgress - Double(index), 0.0), 1.0)
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                        .fill(state.isMuted ? Color.red.opacity(0.35) : Color.white.opacity(0.18))
+                                    if fillRatio > 0.0 {
+                                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                            .fill(Color.white)
+                                            .frame(width: geo.size.width * fillRatio)
+                                    }
+                                }
+                            }
+                            .frame(height: 9)
                         }
                     }
                 }
@@ -200,12 +208,5 @@ private struct VolumeHUDView: View {
         case .leftDisplay, .rightDisplay:
             return "display"
         }
-    }
-
-    private func segmentColor(isFilled: Bool) -> Color {
-        if state.isMuted {
-            return Color.red.opacity(0.35)
-        }
-        return isFilled ? Color.white : Color.white.opacity(0.18)
     }
 }
