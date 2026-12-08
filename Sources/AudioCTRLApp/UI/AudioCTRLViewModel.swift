@@ -114,6 +114,8 @@ public final class AudioCTRLViewModel {
 
     /// 設定変更時に Coordinator へ通知するコールバック。
     public var onSettingsChanged: ((AudioSettings) -> Void)?
+    /// 音量・ミュート・バランスのみの変更時に高速反映するため Coordinator へ通知するコールバック。
+    public var onAudioParametersChanged: ((AudioSettings) -> Void)?
     /// 指定側のテスト音再生を要求するコールバック。
     public var onTestToneRequested: ((DisplaySide) -> Void)?
     /// 左右ディスプレイ割当の入れ替えを要求するコールバック。
@@ -181,19 +183,19 @@ public final class AudioCTRLViewModel {
     /// マスター音量を更新して左右音量も同期させ、設定変更を通知する。
     public func setMasterVolume(_ volume: Double) {
         settings.setSynchronizedVolume(volume)
-        onSettingsChanged?(settings)
+        onAudioParametersChanged?(settings)
     }
 
     /// マスターミュートを切り替えて設定変更を通知する。
     public func toggleMasterMute() {
         settings.masterMuted.toggle()
-        onSettingsChanged?(settings)
+        onAudioParametersChanged?(settings)
     }
 
     /// 指定側ディスプレイの音量のみを個別更新して設定変更を通知する。
     public func setVolume(_ volume: Double, for side: DisplaySide) {
         settings.setIndividualVolume(volume, for: side)
-        onSettingsChanged?(settings)
+        onAudioParametersChanged?(settings)
     }
 
     /// 指定側ディスプレイのミュート状態を切り替えて設定変更を通知する。
@@ -204,7 +206,7 @@ public final class AudioCTRLViewModel {
         case .right:
             settings.rightMuted.toggle()
         }
-        onSettingsChanged?(settings)
+        onAudioParametersChanged?(settings)
     }
 
     /// アプリごとのルーティング上書き設定を更新する。
@@ -256,7 +258,7 @@ public final class AudioCTRLViewModel {
     /// 左右バランスを更新する（`-1.0...1.0`）。
     public func setBalance(_ balance: Double) {
         settings.balance = min(max(balance, -1.0), 1.0)
-        onSettingsChanged?(settings)
+        onAudioParametersChanged?(settings)
     }
 
     /// 指定側ディスプレイの遅延補正時間 [ms] を更新する（`0.0...50.0`）。

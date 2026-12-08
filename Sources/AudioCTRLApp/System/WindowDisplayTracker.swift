@@ -316,6 +316,7 @@ public final class WindowDisplayTracker {
         }
 
         let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.1)
         var focusedWindowValue: CFTypeRef?
         let focusError = AXUIElementCopyAttributeValue(
             appElement,

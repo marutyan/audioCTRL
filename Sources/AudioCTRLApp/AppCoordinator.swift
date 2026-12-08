@@ -6,6 +6,8 @@ import Foundation
 /// CoreAudio エンジン・ウィンドウ追跡・音量キー連動・UI 状態を統合制御する司令塔。
 @MainActor
 public final class AppCoordinator {
+    /// UI パネルが現在表示中かどうか（非表示時はメーター UI 更新を間引く）。
+    public var isPanelVisible = false
     /// UI バインディング用の ViewModel。
     public let viewModel: AudioCTRLViewModel
 
@@ -172,9 +174,14 @@ public final class AppCoordinator {
                 try? await Task.sleep(for: .milliseconds(66))
                 guard let self else { break }
                 if self.audioEngine.isRunning {
-                    let levels = self.audioEngine.currentMeterLevels()
-                    self.viewModel.leftMeterLevel = levels.left
-                    self.viewModel.rightMeterLevel = levels.right
+                    if self.isPanelVisible {
+                        let levels = self.audioEngine.currentMeterLevels()
+                        self.viewModel.leftMeterLevel = levels.left
+                        self.viewModel.rightMeterLevel = levels.right
+                    } else if self.viewModel.leftMeterLevel != 0 || self.viewModel.rightMeterLevel != 0 {
+                        self.viewModel.leftMeterLevel = 0
+                        self.viewModel.rightMeterLevel = 0
+                    }
 
                     if self.startingPairKey == nil {
                         let count = self.audioEngine.outputCallbackCount()
@@ -197,15 +204,17 @@ public final class AppCoordinator {
                                     self.failedPairKey = self.activePairKey
                                     self.stopEngineAsync()
                                     self.viewModel.isBypassed = true
-                                    self.viewModel.bypassReason = "Display audio stopped unexpectedly. Click Refresh to retry."
+                                    self.viewModel.bypassReason = "Display audio stopped unexpectedly. Click Retry to retry."
                                     self.mediaKeyInterceptor.isBypassed = true
                                 }
                             }
                         }
                     }
                 } else {
-                    self.viewModel.leftMeterLevel = 0
-                    self.viewModel.rightMeterLevel = 0
+                    if self.viewModel.leftMeterLevel != 0 || self.viewModel.rightMeterLevel != 0 {
+                        self.viewModel.leftMeterLevel = 0
+                        self.viewModel.rightMeterLevel = 0
+                    }
                     self.stalledTickCount = 0
                     self.lastObservedCallbackCount = 0
                 }
@@ -221,6 +230,10 @@ public final class AppCoordinator {
     private func wireViewModelCallbacks() {
         viewModel.onSettingsChanged = { [weak self] newSettings in
             self?.handleSettingsChanged(newSettings)
+        }
+
+        viewModel.onAudioParametersChanged = { [weak self] newSettings in
+            self?.handleAudioParametersChanged(newSettings)
         }
 
         viewModel.onTestToneRequested = { [weak self] side in
@@ -300,6 +313,11 @@ public final class AppCoordinator {
     }
 
     // MARK: - Event Handlers
+
+    private func handleAudioParametersChanged(_ newSettings: AudioSettings) {
+        audioEngine.updateGlobalParametersOnly(newSettings)
+        scheduleSave(newSettings)
+    }
 
     private func handleSettingsChanged(_ newSettings: AudioSettings) {
         let newPairKey = pairKey(leftUID: newSettings.leftDeviceUID, rightUID: newSettings.rightDeviceUID)
@@ -385,7 +403,7 @@ public final class AppCoordinator {
     private func areBothDisplaysPlayingAudio() -> Bool {
         var hasLeft = false
         var hasRight = false
-        for session in currentSessions where session.isPlaying {
+        for session in currentSessions {
             switch currentSnapshot.appRoutings[session.parentPID] {
             case .leftOnly:
                 hasLeft = true
@@ -599,7 +617,7 @@ public final class AppCoordinator {
         var routingsBySessionID: [String: ResolvedRouting] = [:]
         var appItems: [ActiveAppItem] = []
 
-        for session in currentSessions where session.isPlaying {
+        for session in currentSessions {
             let override = settings.appOverrides[session.id] ?? .auto
             let resolved: ResolvedRouting
 

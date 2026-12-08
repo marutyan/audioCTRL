@@ -98,6 +98,7 @@ final class AudioCTRLAppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPanel() {
         guard let panel else { return }
+        coordinator?.isPanelVisible = true
         coordinator?.refreshActiveApps()
         positionPanelWithinScreen()
         NSApp.activate(ignoringOtherApps: true)
@@ -106,6 +107,7 @@ final class AudioCTRLAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func hidePanel() {
+        coordinator?.isPanelVisible = false
         panel?.orderOut(nil)
         removeEventMonitors()
     }

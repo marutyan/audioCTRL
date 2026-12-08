@@ -61,6 +61,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         var appTaps: [String: TapHandle] = [:]
         var globalTap: TapHandle?
         var lastExcludedPIDObjects: [AudioObjectID] = []
+        var cachedSelfProcessObjectID: AudioObjectID?
         var lastSettings = AudioSettings()
         var lastSessions: [AudioAppSession] = []
         var lastRoutings: [String: ResolvedRouting] = [:]
@@ -130,7 +131,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
         // 旧 Tap を破棄してから新出力を開始するまでの空白時間で OS 側へフル音量素通りしないよう、
         // 先行してミュート維持用の Global Fallback Tap を張ってから旧側を停止する。
-        let preExcluded: [AudioObjectID] = Self.readSelfProcessObjectID(selfPID: selfPID).map { [$0] } ?? []
+        let preExcluded: [AudioObjectID] = cachedOrReadSelfProcessObjectID().map { [$0] } ?? []
         let preGlobalTap = try? createGlobalFallbackTapHandle(
             excludedProcessObjectIDs: preExcluded,
             ringBuffer: renderContext.slot(at: Self.globalSlotIndex).ringBuffer
@@ -201,6 +202,16 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
         stopLocked()
+    }
+
+    /// ロックや Tap 再同期を伴わず、グローバル音量・ミュート・バランスのみを即座に反映する（スライダードラッグ用高速経路）。
+    public func updateGlobalParametersOnly(_ settings: AudioSettings) {
+        let renderContext = stateLock.withLock { state -> RenderEngineContext? in
+            state.lastSettings = settings
+            return state.renderContext
+        }
+        guard let renderContext else { return }
+        applyGlobalParameters(settings: settings, to: renderContext)
     }
 
     /// 設定・セッション一覧・アプリ別ルーティングを音切れなくエンジンへ反映する。
@@ -372,7 +383,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         for handle in currentAppTaps.values {
             excludedObjects.append(contentsOf: handle.processObjectIDs)
         }
-        if let selfObjID = Self.readSelfProcessObjectID(selfPID: selfPID) {
+        if let selfObjID = cachedOrReadSelfProcessObjectID() {
             excludedObjects.append(selfObjID)
         }
         let sortedExcluded = Array(Set(excludedObjects)).sorted()
@@ -609,6 +620,17 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             return nil
         }
         return value
+    }
+
+    private func cachedOrReadSelfProcessObjectID() -> AudioObjectID? {
+        if let cached = stateLock.withLock({ $0.cachedSelfProcessObjectID }) {
+            return cached
+        }
+        if let resolved = Self.readSelfProcessObjectID(selfPID: selfPID) {
+            stateLock.withLock { $0.cachedSelfProcessObjectID = resolved }
+            return resolved
+        }
+        return nil
     }
 
     private static func readSelfProcessObjectID(selfPID: pid_t) -> AudioObjectID? {

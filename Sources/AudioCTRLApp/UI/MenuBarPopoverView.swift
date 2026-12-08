@@ -70,9 +70,10 @@ public struct MenuBarPopoverView: View {
                 Image(systemName: viewModel.isShowingSettings ? "xmark" : "gearshape")
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 28, height: 28)
+                    .contentShape(Circle())
+                    .glassEffect(.regular, in: Circle())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular, in: Circle())
             .help(viewModel.isShowingSettings ? "Back to Main" : "Settings")
         }
     }
@@ -252,6 +253,7 @@ public struct MenuBarPopoverView: View {
                     isSelected ? Color.blue : Color.clear,
                     in: Capsule()
                 )
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -359,9 +361,10 @@ public struct MenuBarPopoverView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
+                    .contentShape(Capsule())
+                    .glassEffect(.regular, in: Capsule())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular, in: Capsule())
 
             Spacer()
 
@@ -372,9 +375,10 @@ public struct MenuBarPopoverView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
+                    .contentShape(Capsule())
+                    .glassEffect(.regular, in: Capsule())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular, in: Capsule())
         }
     }
 }
@@ -392,6 +396,7 @@ private struct DisplaySpeakerCard: View {
     let isActiveOutput: Bool
     let onSelectSide: () -> Void
     let onToggleMute: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -402,7 +407,7 @@ private struct DisplaySpeakerCard: View {
                     .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
                     .background(
-                        isActiveOutput ? Color.blue : badgeColor.opacity(0.65),
+                        isActiveOutput ? badgeColor : badgeColor.opacity(0.68),
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
 
@@ -424,10 +429,6 @@ private struct DisplaySpeakerCard: View {
                     helpText: side == .left ? "Mute Left" : "Mute Right",
                     action: onToggleMute
                 )
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                onSelectSide()
             }
 
             if isActiveOutput {
@@ -453,11 +454,21 @@ private struct DisplaySpeakerCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture {
+            onSelectSide()
+        }
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .accessibilityAddTraits(.isButton)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(
-                    isActiveOutput ? Color.blue.opacity(0.85) : Color.clear,
+                    isActiveOutput
+                        ? Color.blue.opacity(0.85)
+                        : (isHovered ? Color.primary.opacity(0.25) : Color.clear),
                     lineWidth: 1.5
                 )
         )
@@ -641,12 +652,13 @@ private struct MuteIconButton: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(isMuted ? Color.red : Color.primary)
                 .frame(width: 24, height: 24)
+                .background(
+                    isMuted ? Color.red.opacity(0.16) : Color.primary.opacity(0.08),
+                    in: Circle()
+                )
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .background(
-            isMuted ? Color.red.opacity(0.16) : Color.primary.opacity(0.08),
-            in: Circle()
-        )
         .help(helpText)
     }
 }
