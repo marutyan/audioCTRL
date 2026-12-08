@@ -84,7 +84,11 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
     /// 指定された単一ディスプレイデバイスに対して Process Tap ミキシング出力を開始する。
     /// 切替時にDisplayPort Audioのタイムライン詰まり(`'stop'`)が発生した場合はサンプルレートトグルで自動復旧を試みる。
-    public func start(outputDevice: AudioOutputDevice, side: DisplaySide) throws {
+    public func start(
+        outputDevice: AudioOutputDevice,
+        side: DisplaySide,
+        preResetTimeline: Bool = false
+    ) throws {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
 
@@ -102,7 +106,14 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             return
         }
 
+        let previousDeviceID = stateLock.withLock { $0.outputDeviceID }
         stopLocked()
+
+        // 別の外部モニターへ切り替える場合や復旧リトライ時は、10秒タイムアウトを避けるため事前にサンプルレートを再初期化する。
+        let shouldPreReset = preResetTimeline || (previousDeviceID != kAudioObjectUnknown && previousDeviceID != outputDevice.id)
+        if shouldPreReset {
+            Self.resetSampleRateTimeline(deviceID: outputDevice.id)
+        }
 
         let outputSampleRate = Self.readNominalSampleRate(deviceID: outputDevice.id)
             ?? outputDevice.sampleRate
@@ -128,7 +139,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         }
 
         var startStatus = AudioDeviceStart(outputDevice.id, outputIOProcID)
-        if startStatus != noErr {
+        if startStatus != noErr && !shouldPreReset {
             Self.resetSampleRateTimeline(deviceID: outputDevice.id)
             startStatus = AudioDeviceStart(outputDevice.id, outputIOProcID)
         }
@@ -188,6 +199,11 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
     /// 現在の左右出力ピークレベル（`0.0...1.0`）を返す。
     public func currentMeterLevels() -> (left: Float, right: Float) {
         meterPair.load()
+    }
+
+    /// 出力 IOProc の累計コールバック回数を返す（IO 停止検知用）。
+    public func outputCallbackCount() -> UInt64 {
+        stateLock.withLock { $0.renderContext }?.callbackCount.load(ordering: .relaxed) ?? 0
     }
 
     // MARK: - 内部ライフサイクル制御（lifecycleLock 保持前提）
@@ -745,6 +761,7 @@ private final class RenderEngineContext: @unchecked Sendable {
     let outputSideRaw = Atomic<UInt32>(0)
 
     let meterPair: AtomicMeterPair
+    let callbackCount = Atomic<UInt64>(0)
     var smoothedScale: Float = 0.343
 
     // 出力 IOProc スレッド専用の事前確保済みスクラッチバッファとディレイライン。
@@ -865,6 +882,7 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
     let channelsFirst = max(1, Int(firstBuffer.mNumberChannels))
     let totalFrames = Int(firstBuffer.mDataByteSize) / (MemoryLayout<Float>.size * channelsFirst)
     guard totalFrames > 0 else { return noErr }
+    context.callbackCount.wrappingAdd(1, ordering: .relaxed)
 
     let masterGain = Float(bitPattern: context.masterGainBits.load(ordering: .relaxed))
     let leftDisplayGain = Float(bitPattern: context.leftDisplayGainBits.load(ordering: .relaxed))
