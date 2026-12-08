@@ -180,8 +180,29 @@ public final class AudioDeviceManager: @unchecked Sendable {
 
     /// 現在のデフォルトシステム効果音出力デバイス ID を取得する。
     public func getDefaultSystemOutputDeviceID() -> AudioDeviceID? {
+        readDefaultDevice(selector: kAudioHardwarePropertyDefaultSystemOutputDevice)
+    }
+
+    /// デフォルトのシステム効果音出力デバイスを変更する。
+    @discardableResult
+    public func setDefaultSystemOutputDevice(deviceID: AudioDeviceID) -> Bool {
+        writeDefaultDevice(selector: kAudioHardwarePropertyDefaultSystemOutputDevice, deviceID: deviceID)
+    }
+
+    /// 現在のデフォルトオーディオ出力デバイス ID を取得する。
+    public func getDefaultOutputDeviceID() -> AudioDeviceID? {
+        readDefaultDevice(selector: kAudioHardwarePropertyDefaultOutputDevice)
+    }
+
+    /// デフォルトオーディオ出力デバイスを変更する。
+    @discardableResult
+    public func setDefaultOutputDevice(deviceID: AudioDeviceID) -> Bool {
+        writeDefaultDevice(selector: kAudioHardwarePropertyDefaultOutputDevice, deviceID: deviceID)
+    }
+
+    private func readDefaultDevice(selector: AudioObjectPropertySelector) -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
+            mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -201,11 +222,9 @@ public final class AudioDeviceManager: @unchecked Sendable {
         return deviceID
     }
 
-    /// デフォルトのシステム効果音出力デバイスを変更する。
-    @discardableResult
-    public func setDefaultSystemOutputDevice(deviceID: AudioDeviceID) -> Bool {
+    private func writeDefaultDevice(selector: AudioObjectPropertySelector, deviceID: AudioDeviceID) -> Bool {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
+            mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )

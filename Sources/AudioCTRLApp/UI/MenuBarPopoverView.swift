@@ -16,18 +16,29 @@ public struct MenuBarPopoverView: View {
             VStack(spacing: 12) {
                 headerBar
 
-                if viewModel.isShowingSettings {
-                    SettingsView(viewModel: viewModel)
-                        .transition(.opacity.combined(with: .move(edge: .trailing)))
-                } else {
-                    mainContent
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                ScrollView(.vertical, showsIndicators: false) {
+                    if viewModel.isShowingSettings {
+                        SettingsView(viewModel: viewModel)
+                            .transition(.opacity)
+                    } else {
+                        mainContent
+                            .transition(.opacity)
+                    }
                 }
+                .frame(maxHeight: 500)
             }
             .padding(14)
         }
         .frame(width: 360)
-        .animation(.easeInOut(duration: 0.2), value: viewModel.isShowingSettings)
+        .background(
+            .regularMaterial,
+            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+        )
+        .animation(.easeInOut(duration: 0.18), value: viewModel.isShowingSettings)
     }
 
     // MARK: - ヘッダー
