@@ -17,12 +17,16 @@ public final class AppCoordinator {
     private let nowPlayingMonitor = NowPlayingMonitor()
     private let mediaKeyInterceptor = MediaKeyInterceptor()
     private let hudController = VolumeHUDController()
+    private let engineQueue = DispatchQueue(label: "com.audioctrl.engine-control", qos: .userInitiated)
 
     private var currentSessions: [AudioAppSession] = []
     private var currentDevices: [AudioOutputDevice] = []
     private var currentSnapshot = WindowTrackingSnapshot()
     private var currentNowPlaying: NowPlayingInfo?
     private var savedSystemOutputDeviceID: AudioDeviceID?
+    private var activePairKey: String?
+    private var startingPairKey: String?
+    private var failedPairKey: String?
     private var meterTask: Task<Void, Never>?
     private var testToneTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
@@ -71,7 +75,12 @@ public final class AppCoordinator {
         windowTracker.stop()
         processMonitor.stopMonitoring()
         deviceManager.stopMonitoring()
-        audioEngine.stop()
+        activePairKey = nil
+        startingPairKey = nil
+        let engine = audioEngine
+        engineQueue.async {
+            engine.stop()
+        }
         restoreSystemOutputDeviceIfNeeded()
         hasStarted = false
     }
@@ -156,6 +165,7 @@ public final class AppCoordinator {
 
         viewModel.onSwapDisplaysRequested = { [weak self] in
             guard let self else { return }
+            self.failedPairKey = nil
             var next = self.viewModel.settings
             let oldLeft = next.leftDeviceUID
             next.leftDeviceUID = next.rightDeviceUID
@@ -167,6 +177,7 @@ public final class AppCoordinator {
 
         viewModel.onRefreshDevicesRequested = { [weak self] in
             guard let self else { return }
+            self.failedPairKey = nil
             self.handleDevicesChanged(self.deviceManager.refreshDevices())
         }
 
@@ -206,6 +217,10 @@ public final class AppCoordinator {
     // MARK: - Event Handlers
 
     private func handleSettingsChanged(_ newSettings: AudioSettings) {
+        if let pairKey = pairKey(leftUID: newSettings.leftDeviceUID, rightUID: newSettings.rightDeviceUID),
+           pairKey != failedPairKey {
+            failedPairKey = nil
+        }
         windowTracker.mode = newSettings.mode
         windowTracker.swapDisplays = newSettings.swapDisplays
         windowTracker.appOverrides = newSettings.appOverrides
@@ -215,6 +230,9 @@ public final class AppCoordinator {
     }
 
     private func handleDevicesChanged(_ devices: [AudioOutputDevice]) {
+        if devices != currentDevices {
+            failedPairKey = nil
+        }
         currentDevices = devices
         viewModel.availableDevices = devices.map {
             AudioOutputDeviceItem(id: $0.uid, name: $0.name, channelCount: $0.channelCount)
@@ -260,24 +278,8 @@ public final class AppCoordinator {
             rightUID: settings.rightDeviceUID
         )
 
-        if pair.isReady, let left = pair.left, let right = pair.right {
-            do {
-                if !audioEngine.isRunning {
-                    try audioEngine.start(leftDevice: left, rightDevice: right)
-                }
-                viewModel.isBypassed = false
-                viewModel.bypassReason = nil
-                mediaKeyInterceptor.isBypassed = false
-                syncSystemOutputDevice(activeLeftDeviceID: left.id, enabled: settings.routeSystemSounds)
-            } catch {
-                audioEngine.stop()
-                restoreSystemOutputDeviceIfNeeded()
-                viewModel.isBypassed = true
-                viewModel.bypassReason = "Failed to start audio engine. Check Audio Capture permission."
-                mediaKeyInterceptor.isBypassed = true
-            }
-        } else {
-            audioEngine.stop()
+        guard pair.isReady, let left = pair.left, let right = pair.right else {
+            stopEngineAsync()
             restoreSystemOutputDeviceIfNeeded()
             viewModel.isBypassed = true
             if settings.leftDeviceUID == nil || settings.rightDeviceUID == nil {
@@ -288,9 +290,97 @@ public final class AppCoordinator {
                 viewModel.bypassReason = "Waiting for both assigned displays to connect."
             }
             mediaKeyInterceptor.isBypassed = true
+            syncEngineAndViewModelApps()
+            return
+        }
+
+        let targetPairKey = "\(left.uid)|\(right.uid)|\(left.id)|\(right.id)"
+
+        // 既に同じペアで起動済みならシステム効果音設定のみ同期する
+        if activePairKey == targetPairKey && audioEngine.isRunning {
+            viewModel.isBypassed = false
+            viewModel.bypassReason = nil
+            mediaKeyInterceptor.isBypassed = false
+            syncSystemOutputDevice(activeLeftDeviceID: left.id, enabled: settings.routeSystemSounds)
+            syncEngineAndViewModelApps()
+            return
+        }
+
+        // 同じペアで既に失敗済みの場合は無限リトライせずバイパス表示を維持する
+        if failedPairKey == targetPairKey {
+            viewModel.isBypassed = true
+            viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Refresh."
+            mediaKeyInterceptor.isBypassed = true
+            syncEngineAndViewModelApps()
+            return
+        }
+
+        // 既に同じペアを起動中なら完了を待つ
+        if startingPairKey == targetPairKey {
+            syncEngineAndViewModelApps()
+            return
+        }
+
+        // ペアが変わった場合は一旦停止して新しいペアをバックグラウンドで起動する
+        startingPairKey = targetPairKey
+        activePairKey = nil
+        viewModel.isBypassed = true
+        viewModel.bypassReason = "Connecting displays..."
+        mediaKeyInterceptor.isBypassed = true
+
+        let engine = audioEngine
+        engineQueue.async { [weak self] in
+            engine.stop()
+            do {
+                try engine.start(leftDevice: left, rightDevice: right)
+                Task { @MainActor [weak self] in
+                    guard let self, self.startingPairKey == targetPairKey else {
+                        engine.stop()
+                        return
+                    }
+                    self.startingPairKey = nil
+                    self.activePairKey = targetPairKey
+                    self.failedPairKey = nil
+                    self.viewModel.isBypassed = false
+                    self.viewModel.bypassReason = nil
+                    self.mediaKeyInterceptor.isBypassed = false
+                    self.syncSystemOutputDevice(
+                        activeLeftDeviceID: left.id,
+                        enabled: self.viewModel.settings.routeSystemSounds
+                    )
+                    self.syncEngineAndViewModelApps()
+                }
+            } catch {
+                engine.stop()
+                Task { @MainActor [weak self] in
+                    guard let self, self.startingPairKey == targetPairKey else { return }
+                    self.startingPairKey = nil
+                    self.activePairKey = nil
+                    self.failedPairKey = targetPairKey
+                    self.restoreSystemOutputDeviceIfNeeded()
+                    self.viewModel.isBypassed = true
+                    self.viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Refresh."
+                    self.mediaKeyInterceptor.isBypassed = true
+                    self.syncEngineAndViewModelApps()
+                }
+            }
         }
 
         syncEngineAndViewModelApps()
+    }
+
+    private func stopEngineAsync() {
+        activePairKey = nil
+        startingPairKey = nil
+        let engine = audioEngine
+        engineQueue.async {
+            engine.stop()
+        }
+    }
+
+    private func pairKey(leftUID: String?, rightUID: String?) -> String? {
+        guard let leftUID, let rightUID else { return nil }
+        return "\(leftUID)|\(rightUID)"
     }
 
     /// システム効果音（スクショ・通知音等）の出力先をディスプレイへ切り替え、無効化時は元へ戻す。
@@ -374,11 +464,16 @@ public final class AppCoordinator {
         viewModel.activeApps = appItems
 
         if audioEngine.isRunning {
-            audioEngine.updateState(
-                settings: settings,
-                sessions: currentSessions,
-                appRoutings: routingsBySessionID
-            )
+            let engine = audioEngine
+            let sessionsSnapshot = currentSessions
+            let routingsSnapshot = routingsBySessionID
+            engineQueue.async {
+                engine.updateState(
+                    settings: settings,
+                    sessions: sessionsSnapshot,
+                    appRoutings: routingsSnapshot
+                )
+            }
         }
     }
 

@@ -1,57 +1,94 @@
 import AppKit
 import AudioCTRLCore
+import Observation
 import SwiftUI
 
-/// アプリの起動完了後・終了前にコーディネータのライフサイクルを接続するデリゲート。
+/// メニューバー常駐アプリ `audioCTRL` のエントリポイント。
+@main
+enum AudioCTRLMain {
+    @MainActor
+    private static let appDelegate = AudioCTRLAppDelegate()
+
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.delegate = appDelegate
+        app.run()
+    }
+}
+
+/// `NSStatusItem` と `NSPopover` を管理し、`AppCoordinator` を駆動するアプリデリゲート。
 @MainActor
 final class AudioCTRLAppDelegate: NSObject, NSApplicationDelegate {
-    var coordinator: AppCoordinator?
+    private var coordinator: AppCoordinator?
+    private var statusItem: NSStatusItem?
+    private var popover: NSPopover?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        coordinator?.start()
+        let coordinator = AppCoordinator()
+        self.coordinator = coordinator
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = NSHostingController(
+            rootView: MenuBarPopoverView(viewModel: coordinator.viewModel)
+        )
+        self.popover = popover
+
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.action = #selector(togglePopover(_:))
+        }
+        self.statusItem = statusItem
+
+        coordinator.start()
+        observeStatusIcon()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         coordinator?.stop()
     }
-}
 
-/// メニューバー常駐アプリ `audioCTRL` のエントリポイント。
-@main
-struct AudioCTRLApp: App {
-    @NSApplicationDelegateAdaptor(AudioCTRLAppDelegate.self) private var appDelegate
-    @State private var coordinator: AppCoordinator
-
-    init() {
-        let coordinator = AppCoordinator()
-        _coordinator = State(initialValue: coordinator)
-        appDelegate.coordinator = coordinator
-    }
-
-    var body: some Scene {
-        MenuBarExtra {
-            MenuBarPopoverView(viewModel: coordinator.viewModel)
-        } label: {
-            menuBarLabel
-        }
-        .menuBarExtraStyle(.window)
-    }
-
-    /// メニューバー上に表示するアイコン（状態に応じて切り替え）。
-    @ViewBuilder
-    private var menuBarLabel: some View {
-        if coordinator.viewModel.isBypassed {
-            Image(systemName: "speaker.slash.fill")
-                .accessibilityLabel("audioCTRL (Bypassed)")
+    /// ステータスバーアイコンクリック時にポップオーバーを開閉する。
+    @objc private func togglePopover(_ sender: Any?) {
+        guard let popover, let button = statusItem?.button else { return }
+        if popover.isShown {
+            popover.performClose(sender)
         } else {
-            switch coordinator.viewModel.settings.mode {
-            case .stereo:
-                Image(systemName: "hifispeaker.2.fill")
-                    .accessibilityLabel("audioCTRL (Stereo)")
-            case .windowFollow:
-                Image(systemName: "rectangle.split.2x1.fill")
-                    .accessibilityLabel("audioCTRL (Follow)")
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
+    }
+
+    /// ViewModel の状態変化に応じてメニューバーアイコンを更新し続ける。
+    private func observeStatusIcon() {
+        guard let viewModel = coordinator?.viewModel else { return }
+
+        let (symbolName, description): (String, String) = withObservationTracking {
+            if viewModel.isBypassed {
+                return ("speaker.slash.fill", "audioCTRL (Bypassed)")
             }
+            switch viewModel.settings.mode {
+            case .stereo:
+                return ("hifispeaker.2.fill", "audioCTRL (Stereo)")
+            case .windowFollow:
+                return ("rectangle.split.2x1.fill", "audioCTRL (Follow)")
+            }
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.observeStatusIcon()
+            }
+        }
+
+        if let button = statusItem?.button {
+            let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: description)
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = description
         }
     }
 }
