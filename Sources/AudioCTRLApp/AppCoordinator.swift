@@ -32,6 +32,7 @@ public final class AppCoordinator {
     private var failedPairKey: String?
     private var lastAssignedPairKey: String?
     private var manualSideOverrideInFollow: DisplaySide?
+    private var settingsGeneration: UInt64 = 0
     private var lastObservedCallbackCount: UInt64 = 0
     private var stalledTickCount: Int = 0
     private var recoveryAttemptedForKey: String?
@@ -314,8 +315,13 @@ public final class AppCoordinator {
 
     // MARK: - Event Handlers
 
+    private func nextSettingsGeneration() -> UInt64 {
+        settingsGeneration &+= 1
+        return settingsGeneration
+    }
+
     private func handleAudioParametersChanged(_ newSettings: AudioSettings) {
-        audioEngine.updateGlobalParametersOnly(newSettings)
+        audioEngine.updateGlobalParametersOnly(newSettings, generation: nextSettingsGeneration())
         scheduleSave(newSettings)
     }
 
@@ -399,11 +405,11 @@ public final class AppCoordinator {
         }
     }
 
-    /// 左右双方のディスプレイに配置されたアプリが同時に音声セッションを持っているかを返す。
+    /// 左右双方のディスプレイに配置されたアプリが同時に再生中かを返す。
     private func areBothDisplaysPlayingAudio() -> Bool {
         var hasLeft = false
         var hasRight = false
-        for session in currentSessions {
+        for session in currentSessions where session.isPlaying {
             switch currentSnapshot.appRoutings[session.parentPID] {
             case .leftOnly:
                 hasLeft = true
@@ -673,11 +679,13 @@ public final class AppCoordinator {
         viewModel.activeApps = appItems
 
         let engine = audioEngine
+        let generation = nextSettingsGeneration()
         let sessionsSnapshot = currentSessions
         let routingsSnapshot = routingsBySessionID
         engineQueue.async {
             engine.updateState(
                 settings: settings,
+                generation: generation,
                 sessions: sessionsSnapshot,
                 appRoutings: routingsSnapshot
             )
@@ -692,7 +700,7 @@ public final class AppCoordinator {
                 return info
             }
         }
-        if info.bundleID == nil && currentSessions.count == 1 && info.isPlaying {
+        if info.bundleID == nil && session.isPlaying && currentSessions.filter(\.isPlaying).count == 1 && info.isPlaying {
             return info
         }
         return nil

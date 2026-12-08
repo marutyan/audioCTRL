@@ -62,6 +62,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         var globalTap: TapHandle?
         var lastExcludedPIDObjects: [AudioObjectID] = []
         var cachedSelfProcessObjectID: AudioObjectID?
+        var settingsGeneration: UInt64 = 0
         var lastSettings = AudioSettings()
         var lastSessions: [AudioAppSession] = []
         var lastRoutings: [String: ResolvedRouting] = [:]
@@ -205,8 +206,10 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
     }
 
     /// ロックや Tap 再同期を伴わず、グローバル音量・ミュート・バランスのみを即座に反映する（スライダードラッグ用高速経路）。
-    public func updateGlobalParametersOnly(_ settings: AudioSettings) {
+    public func updateGlobalParametersOnly(_ settings: AudioSettings, generation: UInt64) {
         let renderContext = stateLock.withLock { state -> RenderEngineContext? in
+            guard generation >= state.settingsGeneration else { return nil }
+            state.settingsGeneration = generation
             state.lastSettings = settings
             return state.renderContext
         }
@@ -217,24 +220,28 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
     /// 設定・セッション一覧・アプリ別ルーティングを音切れなくエンジンへ反映する。
     public func updateState(
         settings: AudioSettings,
+        generation: UInt64,
         sessions: [AudioAppSession],
         appRoutings: [String: ResolvedRouting]
     ) {
-        let renderContext = stateLock.withLock { state -> RenderEngineContext? in
-            state.lastSettings = settings
+        let (renderContext, effectiveSettings) = stateLock.withLock { state -> (RenderEngineContext?, AudioSettings) in
+            if generation >= state.settingsGeneration {
+                state.settingsGeneration = generation
+                state.lastSettings = settings
+            }
             state.lastSessions = sessions
             state.lastRoutings = appRoutings
-            return state.renderContext
+            return (state.renderContext, state.lastSettings)
         }
 
         guard let renderContext else { return }
-        applyGlobalParameters(settings: settings, to: renderContext)
+        applyGlobalParameters(settings: effectiveSettings, to: renderContext)
 
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
         let stillRunning = stateLock.withLock { $0.isRunning }
         guard stillRunning else { return }
-        syncTapsLocked(settings: settings, sessions: sessions, appRoutings: appRoutings)
+        syncTapsLocked(settings: effectiveSettings, sessions: sessions, appRoutings: appRoutings)
     }
 
     /// 現在の左右出力ピークレベル（`0.0...1.0`）を返す。

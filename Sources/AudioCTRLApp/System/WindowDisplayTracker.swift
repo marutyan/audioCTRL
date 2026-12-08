@@ -332,6 +332,7 @@ public final class WindowDisplayTracker {
             return nil
         }
         let windowElement = unsafeDowncast(focusedWindowValue as AnyObject, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(windowElement, 0.1)
 
         var positionValue: CFTypeRef?
         let posError = AXUIElementCopyAttributeValue(
