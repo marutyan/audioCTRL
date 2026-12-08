@@ -683,11 +683,13 @@ public final class AppCoordinator {
         switch action {
         case .volumeUp(let fine):
             let step = fine ? (Self.volumeStep / 4.0) : Self.volumeStep
-            next.setSynchronizedVolume(baseVolume + step)
+            let nextVolume = ((baseVolume + step) / step).rounded() * step
+            next.setSynchronizedVolume(nextVolume)
             next.masterMuted = false
         case .volumeDown(let fine):
             let step = fine ? (Self.volumeStep / 4.0) : Self.volumeStep
-            next.setSynchronizedVolume(baseVolume - step)
+            let nextVolume = ((baseVolume - step) / step).rounded() * step
+            next.setSynchronizedVolume(nextVolume)
         case .muteToggle:
             next.masterMuted.toggle()
         }
