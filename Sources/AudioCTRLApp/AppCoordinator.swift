@@ -94,9 +94,11 @@ public final class AppCoordinator {
     private func applyLoadedSettings(_ settings: AudioSettings) {
         var updated = settings
         updated.launchAtLogin = PermissionsManager.isLaunchAtLoginEnabled
+        // 画面座標の左右と音声デバイスの二重反転を防ぐため、swapDisplays は常に false に正規化する。
+        updated.swapDisplays = false
         viewModel.settings = updated
         windowTracker.mode = updated.mode
-        windowTracker.swapDisplays = updated.swapDisplays
+        windowTracker.swapDisplays = false
         windowTracker.appOverrides = updated.appOverrides
     }
 
@@ -212,7 +214,8 @@ public final class AppCoordinator {
             let oldLeft = next.leftDeviceUID
             next.leftDeviceUID = next.rightDeviceUID
             next.rightDeviceUID = oldLeft
-            next.swapDisplays.toggle()
+            // 画面座標の左右は固定のまま、割り当てられた音声出力デバイスのみを入れ替える。
+            next.swapDisplays = false
             self.viewModel.settings = next
             self.viewModel.justSwapped = true
             self.handleSettingsChanged(next)
@@ -622,15 +625,16 @@ public final class AppCoordinator {
     private func handleMediaKey(_ action: MediaKeyAction) {
         var next = viewModel.settings
         let hudTarget: VolumeTarget = viewModel.activeOutputSide == .left ? .leftDisplay : .rightDisplay
+        let baseVolume = viewModel.activeOutputSide == .left ? next.leftVolume : next.rightVolume
 
         switch action {
         case .volumeUp(let fine):
             let step = fine ? (Self.volumeStep / 4.0) : Self.volumeStep
-            next.masterVolume = min(1.0, next.masterVolume + step)
+            next.setSynchronizedVolume(baseVolume + step)
             next.masterMuted = false
         case .volumeDown(let fine):
             let step = fine ? (Self.volumeStep / 4.0) : Self.volumeStep
-            next.masterVolume = max(0.0, next.masterVolume - step)
+            next.setSynchronizedVolume(baseVolume - step)
         case .muteToggle:
             next.masterMuted.toggle()
         }

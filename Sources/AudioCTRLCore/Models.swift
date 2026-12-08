@@ -133,9 +133,9 @@ public struct AudioSettings: Codable, Sendable, Equatable {
     public var rightDelayMs: Double
     /// マスター音量（`0.0...1.0`、既定値: `0.7`）。
     public var masterVolume: Double
-    /// 左ディスプレイ音量（`0.0...1.0`、既定値: `1.0`）。
+    /// 左ディスプレイ音量（`0.0...1.0`、既定値: `0.7`）。
     public var leftVolume: Double
-    /// 右ディスプレイ音量（`0.0...1.0`、既定値: `1.0`）。
+    /// 右ディスプレイ音量（`0.0...1.0`、既定値: `0.7`）。
     public var rightVolume: Double
     /// マスターミュート状態（既定値: `false`）。
     public var masterMuted: Bool
@@ -166,8 +166,8 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         leftDelayMs: Double = 0.0,
         rightDelayMs: Double = 0.0,
         masterVolume: Double = 0.7,
-        leftVolume: Double = 1.0,
-        rightVolume: Double = 1.0,
+        leftVolume: Double = 0.7,
+        rightVolume: Double = 0.7,
         masterMuted: Bool = false,
         leftMuted: Bool = false,
         rightMuted: Bool = false,
@@ -246,5 +246,29 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         self.appMuted = try container.decodeIfPresent([String: Bool].self, forKey: .appMuted) ?? defaults.appMuted
         self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
         self.routeSystemSounds = try container.decodeIfPresent(Bool.self, forKey: .routeSystemSounds) ?? defaults.routeSystemSounds
+    }
+
+    /// マスター・左・右の音量を同じ値（`0.0...1.0`）へ同期更新する。
+    public mutating func setSynchronizedVolume(_ volume: Double) {
+        let clamped = Self.clampUnit(volume)
+        masterVolume = clamped
+        leftVolume = clamped
+        rightVolume = clamped
+    }
+
+    /// UI で指定された片側ディスプレイの音量のみを個別更新する（`0.0...1.0`）。
+    public mutating func setIndividualVolume(_ volume: Double, for side: DisplaySide) {
+        let clamped = Self.clampUnit(volume)
+        switch side {
+        case .left:
+            leftVolume = clamped
+        case .right:
+            rightVolume = clamped
+        }
+    }
+
+    private static func clampUnit(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.0 }
+        return min(max(value, 0.0), 1.0)
     }
 }

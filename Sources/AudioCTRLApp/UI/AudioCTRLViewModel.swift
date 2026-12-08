@@ -175,9 +175,9 @@ public final class AudioCTRLViewModel {
         onSettingsChanged?(settings)
     }
 
-    /// マスター音量を更新して設定変更を通知する。
+    /// マスター音量を更新して左右音量も同期させ、設定変更を通知する。
     public func setMasterVolume(_ volume: Double) {
-        settings.masterVolume = clampUnit(volume)
+        settings.setSynchronizedVolume(volume)
         onSettingsChanged?(settings)
     }
 
@@ -187,15 +187,9 @@ public final class AudioCTRLViewModel {
         onSettingsChanged?(settings)
     }
 
-    /// 指定側ディスプレイの音量を更新して設定変更を通知する。
+    /// 指定側ディスプレイの音量のみを個別更新して設定変更を通知する。
     public func setVolume(_ volume: Double, for side: DisplaySide) {
-        let clamped = clampUnit(volume)
-        switch side {
-        case .left:
-            settings.leftVolume = clamped
-        case .right:
-            settings.rightVolume = clamped
-        }
+        settings.setIndividualVolume(volume, for: side)
         onSettingsChanged?(settings)
     }
 

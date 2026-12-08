@@ -248,11 +248,15 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
     }
 
     private func applyGlobalParameters(settings: AudioSettings, to context: RenderEngineContext) {
-        let masterGain = AudioDSP.effectiveGain(volume: settings.masterVolume, muted: settings.masterMuted)
-        let leftGain = AudioDSP.effectiveGain(volume: settings.leftVolume, muted: settings.leftMuted)
-        let rightGain = AudioDSP.effectiveGain(volume: settings.rightVolume, muted: settings.rightMuted)
+        let leftGain = AudioDSP.effectiveGain(
+            volume: settings.leftVolume,
+            muted: settings.masterMuted || settings.leftMuted
+        )
+        let rightGain = AudioDSP.effectiveGain(
+            volume: settings.rightVolume,
+            muted: settings.masterMuted || settings.rightMuted
+        )
 
-        context.masterGainBits.store(masterGain.bitPattern, ordering: .relaxed)
         context.leftDisplayGainBits.store(leftGain.bitPattern, ordering: .relaxed)
         context.rightDisplayGainBits.store(rightGain.bitPattern, ordering: .relaxed)
         context.stereoWidthBits.store(settings.stereoWidth.bitPattern, ordering: .relaxed)
@@ -750,9 +754,8 @@ private final class RenderEngineContext: @unchecked Sendable {
     let outputSampleRate: Double
     let slots: [TapSlotState]
 
-    let masterGainBits = Atomic<UInt32>(AudioDSP.volumeToLinearGain(0.7).bitPattern)
-    let leftDisplayGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
-    let rightDisplayGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
+    let leftDisplayGainBits = Atomic<UInt32>(AudioDSP.volumeToLinearGain(0.7).bitPattern)
+    let rightDisplayGainBits = Atomic<UInt32>(AudioDSP.volumeToLinearGain(0.7).bitPattern)
     let stereoWidthBits = Atomic<UInt64>(Double(1.0).bitPattern)
     let balanceBits = Atomic<UInt64>(Double(0.0).bitPattern)
     let leftDelayMsBits = Atomic<UInt64>(Double(0.0).bitPattern)
@@ -884,7 +887,6 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
     guard totalFrames > 0 else { return noErr }
     context.callbackCount.wrappingAdd(1, ordering: .relaxed)
 
-    let masterGain = Float(bitPattern: context.masterGainBits.load(ordering: .relaxed))
     let leftDisplayGain = Float(bitPattern: context.leftDisplayGainBits.load(ordering: .relaxed))
     let rightDisplayGain = Float(bitPattern: context.rightDisplayGainBits.load(ordering: .relaxed))
     let balance = Double(bitPattern: context.balanceBits.load(ordering: .relaxed))
@@ -990,7 +992,7 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
 
         // 現在の出力側に応じたゲイン（1-pole スムージング付き）とソフトリミッターを適用して 2ch 出力へ書き込む。
         let isRightSide = context.outputSideRaw.load(ordering: .relaxed) != 0
-        let targetScale = masterGain * (isRightSide ? rightDisplayGain : leftDisplayGain)
+        let targetScale = isRightSide ? rightDisplayGain : leftDisplayGain
         var currentScale = context.smoothedScale
 
         for i in 0..<chunkFrames {

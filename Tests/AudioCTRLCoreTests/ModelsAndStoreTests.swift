@@ -16,8 +16,8 @@ struct ModelsAndStoreTests {
         #expect(settings.leftDelayMs == 0.0)
         #expect(settings.rightDelayMs == 0.0)
         #expect(settings.masterVolume == 0.7)
-        #expect(settings.leftVolume == 1.0)
-        #expect(settings.rightVolume == 1.0)
+        #expect(settings.leftVolume == 0.7)
+        #expect(settings.rightVolume == 0.7)
         #expect(settings.masterMuted == false)
         #expect(settings.leftMuted == false)
         #expect(settings.rightMuted == false)
@@ -46,7 +46,7 @@ struct ModelsAndStoreTests {
         #expect(decoded.appOverrides == ["com.apple.Safari": .left])
         // 未指定項目は既定値
         #expect(decoded.stereoWidth == 1.0)
-        #expect(decoded.leftVolume == 1.0)
+        #expect(decoded.leftVolume == 0.7)
         #expect(decoded.launchAtLogin == false)
     }
 
@@ -91,5 +91,41 @@ struct ModelsAndStoreTests {
         #expect(resetSettings == AudioSettings())
         let afterReset = try await store.load()
         #expect(afterReset == AudioSettings())
+    }
+
+    @Test("同期音量更新で全音量が揃い、個別更新では指定側のみ変わること")
+    func synchronizedAndIndividualVolume() {
+        var settings = AudioSettings()
+
+        // 同期更新: master / left / right が揃う
+        settings.setSynchronizedVolume(0.45)
+        #expect(settings.masterVolume == 0.45)
+        #expect(settings.leftVolume == 0.45)
+        #expect(settings.rightVolume == 0.45)
+
+        // 個別更新: 右のみ変更しても左とマスターは変わらない
+        settings.setIndividualVolume(0.85, for: .right)
+        #expect(settings.masterVolume == 0.45)
+        #expect(settings.leftVolume == 0.45)
+        #expect(settings.rightVolume == 0.85)
+
+        // 左のみ個別更新
+        settings.setIndividualVolume(0.25, for: .left)
+        #expect(settings.leftVolume == 0.25)
+        #expect(settings.rightVolume == 0.85)
+
+        // 再度同期更新すると左右の個別差が解消される
+        settings.setSynchronizedVolume(0.6)
+        #expect(settings.masterVolume == 0.6)
+        #expect(settings.leftVolume == 0.6)
+        #expect(settings.rightVolume == 0.6)
+
+        // 境界値・非有限値のクランプ
+        settings.setSynchronizedVolume(1.5)
+        #expect(settings.masterVolume == 1.0)
+        settings.setIndividualVolume(-0.2, for: .left)
+        #expect(settings.leftVolume == 0.0)
+        settings.setIndividualVolume(.nan, for: .right)
+        #expect(settings.rightVolume == 0.0)
     }
 }
