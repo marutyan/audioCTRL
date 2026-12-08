@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>ja</string>
+    <key>CFBundleExecutable</key>
+    <string>AudioCTRLApp</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.marutyan.audioCTRL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>audioCTRL</string>
+    <key>CFBundleDisplayName</key>
+    <string>audioCTRL</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>再生中のアプリごとに音声を取得し、左右のディスプレイへステレオ出力またはウィンドウ位置に応じた個別出力を行うために使用します。</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 audioCTRL</string>
+</dict>
+</plist>

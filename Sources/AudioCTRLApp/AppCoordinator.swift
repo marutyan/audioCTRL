@@ -1,0 +1,481 @@
+import AppKit
+import AudioCTRLCore
+import CoreAudio
+import Foundation
+
+/// CoreAudio エンジン・ウィンドウ追跡・音量キー連動・UI 状態を統合制御する司令塔。
+@MainActor
+public final class AppCoordinator {
+    /// UI バインディング用の ViewModel。
+    public let viewModel: AudioCTRLViewModel
+
+    private let settingsStore: AppSettingsStore
+    private let deviceManager = AudioDeviceManager()
+    private let processMonitor = ProcessAudioMonitor()
+    private let audioEngine = DualDisplayAudioEngine()
+    private let windowTracker = WindowDisplayTracker()
+    private let nowPlayingMonitor = NowPlayingMonitor()
+    private let mediaKeyInterceptor = MediaKeyInterceptor()
+    private let hudController = VolumeHUDController()
+
+    private var currentSessions: [AudioAppSession] = []
+    private var currentDevices: [AudioOutputDevice] = []
+    private var currentSnapshot = WindowTrackingSnapshot()
+    private var currentNowPlaying: NowPlayingInfo?
+    private var savedSystemOutputDeviceID: AudioDeviceID?
+    private var meterTask: Task<Void, Never>?
+    private var testToneTask: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
+    private var hasStarted = false
+
+    /// 音量キー1ステップあたりの増減幅（macOS 標準の16段階に相当）。
+    private static let volumeStep: Double = 1.0 / 16.0
+
+    /// コーディネータを初期化する。
+    public init(settingsStore: AppSettingsStore = AppSettingsStore()) {
+        self.settingsStore = settingsStore
+        self.viewModel = AudioCTRLViewModel(
+            settings: AudioSettings(),
+            isBypassed: true,
+            bypassReason: "Initializing...",
+            accessibilityGranted: PermissionsManager.isAccessibilityTrusted(),
+            audioCaptureGranted: true
+        )
+        wireViewModelCallbacks()
+    }
+
+    /// 各種モニタ・エンジン・イベントタップの監視を開始する。
+    public func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
+
+        Task { [weak self] in
+            guard let self else { return }
+            let loaded = (try? await settingsStore.load()) ?? AudioSettings()
+            applyLoadedSettings(loaded)
+            startSubsystems()
+        }
+    }
+
+    /// 監視とオーディオエンジンを停止する。
+    public func stop() {
+        meterTask?.cancel()
+        meterTask = nil
+        testToneTask?.cancel()
+        testToneTask = nil
+        saveTask?.cancel()
+        saveTask = nil
+
+        mediaKeyInterceptor.stop()
+        nowPlayingMonitor.stop()
+        windowTracker.stop()
+        processMonitor.stopMonitoring()
+        deviceManager.stopMonitoring()
+        audioEngine.stop()
+        restoreSystemOutputDeviceIfNeeded()
+        hasStarted = false
+    }
+
+    // MARK: - Setup & Wiring
+
+    private func applyLoadedSettings(_ settings: AudioSettings) {
+        var updated = settings
+        updated.launchAtLogin = PermissionsManager.isLaunchAtLoginEnabled
+        viewModel.settings = updated
+        windowTracker.mode = updated.mode
+        windowTracker.swapDisplays = updated.swapDisplays
+        windowTracker.appOverrides = updated.appOverrides
+    }
+
+    private func startSubsystems() {
+        // 1. 出力デバイスの監視
+        deviceManager.onDevicesChanged = { [weak self] devices in
+            Task { @MainActor [weak self] in
+                self?.handleDevicesChanged(devices)
+            }
+        }
+        deviceManager.startMonitoring()
+        handleDevicesChanged(deviceManager.refreshDevices())
+
+        // 2. 音声出力中プロセスの監視
+        processMonitor.onSessionsChanged = { [weak self] sessions in
+            Task { @MainActor [weak self] in
+                self?.handleSessionsChanged(sessions)
+            }
+        }
+        processMonitor.startMonitoring()
+        handleSessionsChanged(processMonitor.refreshSessions())
+
+        // 3. ウィンドウ位置・アクティブ側追跡
+        windowTracker.onSnapshotChange = { [weak self] snapshot in
+            self?.handleSnapshotChanged(snapshot)
+        }
+        windowTracker.start()
+        handleSnapshotChanged(windowTracker.currentSnapshot)
+
+        // 4. Now Playing（サムネイル・タイトル）監視
+        nowPlayingMonitor.onNowPlayingChanged = { [weak self] info in
+            self?.handleNowPlayingChanged(info)
+        }
+        nowPlayingMonitor.start()
+
+        // 5. キーボード音量キー横取り
+        mediaKeyInterceptor.onAction = { [weak self] action in
+            Task { @MainActor [weak self] in
+                self?.handleMediaKey(action)
+            }
+        }
+        mediaKeyInterceptor.start()
+
+        // 6. メーター更新ループ（約 15Hz）
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(66))
+                guard let self else { break }
+                if self.audioEngine.isRunning {
+                    let levels = self.audioEngine.currentMeterLevels()
+                    self.viewModel.leftMeterLevel = levels.left
+                    self.viewModel.rightMeterLevel = levels.right
+                } else {
+                    self.viewModel.leftMeterLevel = 0
+                    self.viewModel.rightMeterLevel = 0
+                }
+                self.viewModel.accessibilityGranted = PermissionsManager.isAccessibilityTrusted()
+            }
+        }
+    }
+
+    private func wireViewModelCallbacks() {
+        viewModel.onSettingsChanged = { [weak self] newSettings in
+            self?.handleSettingsChanged(newSettings)
+        }
+
+        viewModel.onTestToneRequested = { [weak self] side in
+            self?.playTestTone(for: side)
+        }
+
+        viewModel.onSwapDisplaysRequested = { [weak self] in
+            guard let self else { return }
+            var next = self.viewModel.settings
+            let oldLeft = next.leftDeviceUID
+            next.leftDeviceUID = next.rightDeviceUID
+            next.rightDeviceUID = oldLeft
+            next.swapDisplays.toggle()
+            self.viewModel.settings = next
+            self.handleSettingsChanged(next)
+        }
+
+        viewModel.onRefreshDevicesRequested = { [weak self] in
+            guard let self else { return }
+            self.handleDevicesChanged(self.deviceManager.refreshDevices())
+        }
+
+        viewModel.onOpenAccessibilitySettings = {
+            if !PermissionsManager.isAccessibilityTrusted() {
+                PermissionsManager.requestAccessibilityPermission()
+            }
+            PermissionsManager.openAccessibilitySettings()
+        }
+
+        viewModel.onOpenAudioCaptureSettings = {
+            PermissionsManager.openAudioCaptureSettings()
+        }
+
+        viewModel.onToggleLaunchAtLogin = { [weak self] enabled in
+            guard let self else { return }
+            do {
+                try PermissionsManager.setLaunchAtLogin(enabled)
+                var next = self.viewModel.settings
+                next.launchAtLogin = PermissionsManager.isLaunchAtLoginEnabled
+                self.viewModel.settings = next
+                self.scheduleSave(next)
+            } catch {
+                // 登録失敗時は実状態へ戻す
+                var next = self.viewModel.settings
+                next.launchAtLogin = PermissionsManager.isLaunchAtLoginEnabled
+                self.viewModel.settings = next
+            }
+        }
+
+        viewModel.onQuitRequested = { [weak self] in
+            self?.stop()
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    // MARK: - Event Handlers
+
+    private func handleSettingsChanged(_ newSettings: AudioSettings) {
+        windowTracker.mode = newSettings.mode
+        windowTracker.swapDisplays = newSettings.swapDisplays
+        windowTracker.appOverrides = newSettings.appOverrides
+
+        evaluateEngineAndRouting()
+        scheduleSave(newSettings)
+    }
+
+    private func handleDevicesChanged(_ devices: [AudioOutputDevice]) {
+        currentDevices = devices
+        viewModel.availableDevices = devices.map {
+            AudioOutputDeviceItem(id: $0.uid, name: $0.name, channelCount: $0.channelCount)
+        }
+
+        // 初回起動時など UID 未設定なら、内蔵スピーカー以外の2ch以上出力デバイスを自動仮割り当てする
+        var settings = viewModel.settings
+        if settings.leftDeviceUID == nil && settings.rightDeviceUID == nil {
+            let externalCandidates = devices.filter {
+                $0.transportType != kAudioDeviceTransportTypeBuiltIn && $0.channelCount >= 2
+            }
+            if externalCandidates.count >= 2 {
+                settings.leftDeviceUID = externalCandidates[0].uid
+                settings.rightDeviceUID = externalCandidates[1].uid
+                viewModel.settings = settings
+                scheduleSave(settings)
+            }
+        }
+
+        evaluateEngineAndRouting()
+    }
+
+    private func handleSessionsChanged(_ sessions: [AudioAppSession]) {
+        currentSessions = sessions
+        syncEngineAndViewModelApps()
+    }
+
+    private func handleSnapshotChanged(_ snapshot: WindowTrackingSnapshot) {
+        currentSnapshot = snapshot
+        viewModel.activeVolumeTarget = snapshot.volumeTarget
+        syncEngineAndViewModelApps()
+    }
+
+    private func handleNowPlayingChanged(_ info: NowPlayingInfo?) {
+        currentNowPlaying = info
+        syncEngineAndViewModelApps()
+    }
+
+    private func evaluateEngineAndRouting() {
+        let settings = viewModel.settings
+        let pair = deviceManager.resolveDevices(
+            leftUID: settings.leftDeviceUID,
+            rightUID: settings.rightDeviceUID
+        )
+
+        if pair.isReady, let left = pair.left, let right = pair.right {
+            do {
+                if !audioEngine.isRunning {
+                    try audioEngine.start(leftDevice: left, rightDevice: right)
+                }
+                viewModel.isBypassed = false
+                viewModel.bypassReason = nil
+                mediaKeyInterceptor.isBypassed = false
+                syncSystemOutputDevice(activeLeftDeviceID: left.id, enabled: settings.routeSystemSounds)
+            } catch {
+                audioEngine.stop()
+                restoreSystemOutputDeviceIfNeeded()
+                viewModel.isBypassed = true
+                viewModel.bypassReason = "Failed to start audio engine. Check Audio Capture permission."
+                mediaKeyInterceptor.isBypassed = true
+            }
+        } else {
+            audioEngine.stop()
+            restoreSystemOutputDeviceIfNeeded()
+            viewModel.isBypassed = true
+            if settings.leftDeviceUID == nil || settings.rightDeviceUID == nil {
+                viewModel.bypassReason = "Assign Left and Right display outputs in Settings."
+            } else if settings.leftDeviceUID == settings.rightDeviceUID {
+                viewModel.bypassReason = "Select two different output devices for Left and Right."
+            } else {
+                viewModel.bypassReason = "Waiting for both assigned displays to connect."
+            }
+            mediaKeyInterceptor.isBypassed = true
+        }
+
+        syncEngineAndViewModelApps()
+    }
+
+    /// システム効果音（スクショ・通知音等）の出力先をディスプレイへ切り替え、無効化時は元へ戻す。
+    private func syncSystemOutputDevice(activeLeftDeviceID: AudioDeviceID, enabled: Bool) {
+        if enabled {
+            if savedSystemOutputDeviceID == nil {
+                savedSystemOutputDeviceID = deviceManager.getDefaultSystemOutputDeviceID()
+            }
+            if deviceManager.getDefaultSystemOutputDeviceID() != activeLeftDeviceID {
+                _ = deviceManager.setDefaultSystemOutputDevice(deviceID: activeLeftDeviceID)
+            }
+        } else {
+            restoreSystemOutputDeviceIfNeeded()
+        }
+    }
+
+    /// 退避していた元のシステム効果音出力デバイスを復元する。
+    private func restoreSystemOutputDeviceIfNeeded() {
+        guard let savedID = savedSystemOutputDeviceID else { return }
+        savedSystemOutputDeviceID = nil
+        _ = deviceManager.setDefaultSystemOutputDevice(deviceID: savedID)
+    }
+
+    private func syncEngineAndViewModelApps() {
+        let settings = viewModel.settings
+        var routingsBySessionID: [String: ResolvedRouting] = [:]
+        var appItems: [ActiveAppItem] = []
+
+        for session in currentSessions {
+            let override = settings.appOverrides[session.id] ?? .auto
+            let resolved: ResolvedRouting
+
+            if settings.mode == .stereo {
+                // ステレオモード時は手動上書きが .left/.right 指定でない限り .stereo
+                switch override {
+                case .left: resolved = .leftOnly
+                case .right: resolved = .rightOnly
+                case .auto, .both: resolved = .stereo
+                }
+            } else {
+                // 画面連動モード時はまず手動上書きを確認し、.auto ならウィンドウ追跡結果を使う
+                switch override {
+                case .left:
+                    resolved = .leftOnly
+                case .right:
+                    resolved = .rightOnly
+                case .both:
+                    resolved = .stereo
+                case .auto:
+                    resolved = currentSnapshot.appRoutings[session.parentPID] ?? .stereo
+                }
+            }
+
+            routingsBySessionID[session.id] = resolved
+
+            let estimatedSide: DisplaySide? = switch resolved {
+            case .leftOnly: .left
+            case .rightOnly: .right
+            case .stereo: nil
+            }
+
+            let matchedNowPlaying = matchingNowPlaying(for: session)
+
+            appItems.append(
+                ActiveAppItem(
+                    id: session.id,
+                    name: session.displayName,
+                    icon: session.icon,
+                    estimatedSide: estimatedSide,
+                    override: override,
+                    resolvedRouting: resolved,
+                    volume: settings.appVolumes[session.id] ?? 1.0,
+                    isMuted: settings.appMuted[session.id] ?? false,
+                    mediaTitle: matchedNowPlaying?.title,
+                    mediaSubtitle: matchedNowPlaying?.artist,
+                    artwork: matchedNowPlaying?.artwork
+                )
+            )
+        }
+
+        viewModel.activeApps = appItems
+
+        if audioEngine.isRunning {
+            audioEngine.updateState(
+                settings: settings,
+                sessions: currentSessions,
+                appRoutings: routingsBySessionID
+            )
+        }
+    }
+
+    /// セッションに対応する Now Playing 情報を照合して返す。
+    private func matchingNowPlaying(for session: AudioAppSession) -> NowPlayingInfo? {
+        guard let info = currentNowPlaying else { return nil }
+        if let infoBundle = info.bundleID, let sessionBundle = session.bundleID {
+            if infoBundle.caseInsensitiveCompare(sessionBundle) == .orderedSame {
+                return info
+            }
+        }
+        if info.bundleID == nil && currentSessions.count == 1 && info.isPlaying {
+            return info
+        }
+        return nil
+    }
+
+    // MARK: - Media Key & Test Tone
+
+    private func handleMediaKey(_ action: MediaKeyAction) {
+        var next = viewModel.settings
+        let target = currentSnapshot.volumeTarget
+
+        let displayedVolume: Double
+        let displayedMuted: Bool
+
+        switch target {
+        case .master:
+            switch action {
+            case .volumeUp:
+                next.masterVolume = min(1.0, next.masterVolume + Self.volumeStep)
+                next.masterMuted = false
+            case .volumeDown:
+                next.masterVolume = max(0.0, next.masterVolume - Self.volumeStep)
+            case .muteToggle:
+                next.masterMuted.toggle()
+            }
+            displayedVolume = next.masterVolume
+            displayedMuted = next.masterMuted
+
+        case .leftDisplay:
+            switch action {
+            case .volumeUp:
+                next.leftVolume = min(1.0, next.leftVolume + Self.volumeStep)
+                next.leftMuted = false
+            case .volumeDown:
+                next.leftVolume = max(0.0, next.leftVolume - Self.volumeStep)
+            case .muteToggle:
+                next.leftMuted.toggle()
+            }
+            displayedVolume = next.leftVolume
+            displayedMuted = next.leftMuted
+
+        case .rightDisplay:
+            switch action {
+            case .volumeUp:
+                next.rightVolume = min(1.0, next.rightVolume + Self.volumeStep)
+                next.rightMuted = false
+            case .volumeDown:
+                next.rightVolume = max(0.0, next.rightVolume - Self.volumeStep)
+            case .muteToggle:
+                next.rightMuted.toggle()
+            }
+            displayedVolume = next.rightVolume
+            displayedMuted = next.rightMuted
+        }
+
+        viewModel.settings = next
+        handleSettingsChanged(next)
+        hudController.show(target: target, volume: displayedVolume, isMuted: displayedMuted)
+    }
+
+    private func playTestTone(for side: DisplaySide) {
+        let uid = side == .left ? viewModel.settings.leftDeviceUID : viewModel.settings.rightDeviceUID
+        guard let uid, let device = currentDevices.first(where: { $0.uid == uid }) else {
+            return
+        }
+
+        testToneTask?.cancel()
+        viewModel.testingSide = side
+
+        let frequency: Double = side == .left ? 440.0 : 523.25
+        testToneTask = Task { [weak self] in
+            guard let self else { return }
+            await self.deviceManager.playTestTone(deviceID: device.id, frequency: frequency)
+            if !Task.isCancelled {
+                self.viewModel.testingSide = nil
+            }
+        }
+    }
+
+    private func scheduleSave(_ settings: AudioSettings) {
+        saveTask?.cancel()
+        saveTask = Task { [settingsStore] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            try? await settingsStore.save(settings)
+        }
+    }
+}
