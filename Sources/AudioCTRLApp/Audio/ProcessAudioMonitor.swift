@@ -61,13 +61,13 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
         var isMonitoring = false
         var processListListener: ListenerBlockBox?
         var runningOutputListeners: [AudioObjectID: ListenerBlockBox] = [:]
-        var runningListeners: [AudioObjectID: ListenerBlockBox] = [:]
         var onSessionsChanged: (@Sendable ([AudioAppSession]) -> Void)?
     }
 
     private static let excludedBundleIDs: Set<String> = [
         "com.apple.audio.AudioMIDISetup",
         "com.apple.systempreferences",
+        "com.voiceime.app",
     ]
 
     private let stateLock = OSAllocatedUnfairLock(initialState: State())
@@ -130,20 +130,17 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
 
     /// すべての CoreAudio プロセス監視リスナーを解除する。
     public func stopMonitoring() {
-        let (listBox, runningOutBoxes, runningBoxes) = stateLock.withLock { state -> (
+        let (listBox, runningOutBoxes) = stateLock.withLock { state -> (
             ListenerBlockBox?,
-            [AudioObjectID: ListenerBlockBox],
             [AudioObjectID: ListenerBlockBox]
         ) in
-            guard state.isMonitoring else { return (nil, [:], [:]) }
+            guard state.isMonitoring else { return (nil, [:]) }
             state.isMonitoring = false
             let list = state.processListListener
             let runningOut = state.runningOutputListeners
-            let running = state.runningListeners
             state.processListListener = nil
             state.runningOutputListeners.removeAll()
-            state.runningListeners.removeAll()
-            return (list, runningOut, running)
+            return (list, runningOut)
         }
 
         if let listBox {
@@ -167,15 +164,6 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
         )
         for (objectID, box) in runningOutBoxes {
             AudioObjectRemovePropertyListenerBlock(objectID, &runningOutAddress, listenerQueue, box.block)
-        }
-
-        var runningAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioProcessPropertyIsRunning,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        for (objectID, box) in runningBoxes {
-            AudioObjectRemovePropertyListenerBlock(objectID, &runningAddress, listenerQueue, box.block)
         }
     }
 
@@ -226,17 +214,10 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
         guard isMonitoring else { return }
 
         let currentSet = Set(currentObjectIDs)
-        let (existingOutListeners, existingRunListeners) = stateLock.withLock {
-            ($0.runningOutputListeners, $0.runningListeners)
-        }
+        let existingOutListeners = stateLock.withLock { $0.runningOutputListeners }
 
         var outAddress = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyIsRunningOutput,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var runAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioProcessPropertyIsRunning,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -247,56 +228,33 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
             AudioObjectRemovePropertyListenerBlock(objectID, &outAddress, listenerQueue, box.block)
             removedOutIDs.append(objectID)
         }
-        var removedRunIDs: [AudioObjectID] = []
-        for (objectID, box) in existingRunListeners where !currentSet.contains(objectID) {
-            AudioObjectRemovePropertyListenerBlock(objectID, &runAddress, listenerQueue, box.block)
-            removedRunIDs.append(objectID)
-        }
-        if !removedOutIDs.isEmpty || !removedRunIDs.isEmpty {
+        if !removedOutIDs.isEmpty {
             let outToRemove = removedOutIDs
-            let runToRemove = removedRunIDs
             stateLock.withLock { state in
                 for id in outToRemove { state.runningOutputListeners.removeValue(forKey: id) }
-                for id in runToRemove { state.runningListeners.removeValue(forKey: id) }
             }
         }
 
-        // 新規プロセスオブジェクトへリスナーを登録する。
+        // 新規プロセスオブジェクトへ出力状態リスナーを登録する（マイク入力のみの開始では反応させない）。
         var addedOutListeners: [AudioObjectID: ListenerBlockBox] = [:]
-        var addedRunListeners: [AudioObjectID: ListenerBlockBox] = [:]
-        for objectID in currentObjectIDs {
-            if existingOutListeners[objectID] == nil {
-                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                    self?.handleRunningOutputChanged()
-                }
-                if AudioObjectAddPropertyListenerBlock(objectID, &outAddress, listenerQueue, block) == noErr {
-                    addedOutListeners[objectID] = ListenerBlockBox(block: block)
-                }
+        for objectID in currentObjectIDs where existingOutListeners[objectID] == nil {
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.handleRunningOutputChanged()
             }
-            if existingRunListeners[objectID] == nil {
-                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                    self?.handleRunningOutputChanged()
-                }
-                if AudioObjectAddPropertyListenerBlock(objectID, &runAddress, listenerQueue, block) == noErr {
-                    addedRunListeners[objectID] = ListenerBlockBox(block: block)
-                }
+            if AudioObjectAddPropertyListenerBlock(objectID, &outAddress, listenerQueue, block) == noErr {
+                addedOutListeners[objectID] = ListenerBlockBox(block: block)
             }
         }
-        if !addedOutListeners.isEmpty || !addedRunListeners.isEmpty {
+        if !addedOutListeners.isEmpty {
             let outToAdd = addedOutListeners
-            let runToAdd = addedRunListeners
             let stillMonitoring = stateLock.withLock { state -> Bool in
                 guard state.isMonitoring else { return false }
                 for (id, box) in outToAdd { state.runningOutputListeners[id] = box }
-                for (id, box) in runToAdd { state.runningListeners[id] = box }
                 return true
             }
             if !stillMonitoring {
                 for (objectID, box) in outToAdd {
                     AudioObjectRemovePropertyListenerBlock(objectID, &outAddress, listenerQueue, box.block)
-                }
-                for (objectID, box) in runToAdd {
-                    AudioObjectRemovePropertyListenerBlock(objectID, &runAddress, listenerQueue, box.block)
                 }
             }
         }

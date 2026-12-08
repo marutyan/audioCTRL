@@ -60,9 +60,8 @@
 1. **Manual モード（`OperationMode.stereo`）**
    - ポップオーバー内の `Left` / `Right` カードをクリックすると、`activeDisplaySide` が即座に切り替わり、選択側のディスプレイへ出力を切り替える。
 2. **Follow モード（`OperationMode.windowFollow`）**
-   - 最前面ウィンドウ（`layer == 0 && isOnScreen && !isMinimized`）の中心座標 `(centerX, centerY)` が左右どちらのディスプレイ領域に含まれるかを判定し、出力先を自動で切り替える。
-   - ウィンドウ位置が左右どちらの外部ディスプレイにも属さない場合（`.master`）は直前の出力側を維持する。
-   - **両側同時再生時の出力維持と UI 直接切替**: 左右双方のディスプレイに配置されたアプリが同時に音声セッションを持っている場合は、ウィンドウ移動による自動切替を行わず現在のアクティブ出力側を維持する。UI の Left/Right カードから直接選択した場合は、即座に出力先を切り替え、その手動指定を保持する。
+   - 実際に音声を再生中（`isPlaying == true`）のアプリが存在するディスプレイ側を追従・維持する。片側のみに再生中アプリがある場合はその側へ切り替え、両側同時再生中または無音・通知音のみの場合は現在のアクティブ出力側を維持する（別画面のウィンドウをクリックしただけでは切り替えない）。
+   - UI の Left/Right カードから直接選択した場合は、即座に出力先を切り替え、その手動指定を保持する。
 
 ### 3.2 音量制御（左右同期 ＋ UI 個別調整）
 
@@ -107,15 +106,15 @@
 ### 4.1 入力キャプチャと出力分離構成
 
 - macOS 27.3 では Process Tap と物理出力デバイスを同一 Aggregate Device に同居させると出力コールバックが駆動しないため、**Tap 専用プライベート Aggregate Device（入力側）** と **物理出力デバイス（出力側）** を `LockFreeRingBuffer` で分離する。
-- 最大 32 スロット（`0`: 他プロセス取りこぼし防止の Global Fallback Tap、自プロセス PID は除外 / `1...31`: 個別アプリ Tap）。
+- 最大 32 スロット（`0`: 常設の Global Fallback Tap、自プロセス PID のみ除外 / `1...31`: 個別音量・ミュート設定済みアプリ用の個別 Tap。通知音等の短命プロセスで Global Tap を再生成しない）。
 - 1 台 2ch ステレオ出力のため、全スロットの入力は `AudioDSP.routeAndMix(..., routing: .leftOnly, stereoWidth: 1.0, balance: balance)` により `mixCh0`（L）/ `mixCh1`（R）へ加算する。入力と出力のサンプルレートが異なる場合は線形補間リサンプリングを行う。
-- 出力時は `targetScale` に対して 1-pole スムージング（係数 `0.005`、初期値 `0.0` からのフェードイン）を適用し、`AudioDSP.softLimit`（`tanh`）を通して出力バッファ（interleaved / non-interleaved 両対応）へ書き込む。
+- 出力時は `targetScale` に対して 1-pole スムージング（係数 `0.002`、初期値 `0.0` からのフェードイン）を適用し、`AudioDSP.softLimit`（`tanh`）を通して出力バッファ（interleaved / non-interleaved 両対応）へ書き込む。
 - 切替時の一瞬の音量スパイクや OS 素通り音漏れを防ぐため、`AudioDeviceStart` より前に新 `RenderEngineContext` へ現在の音量ゲインを適用し、さらに旧側を停止する前にミュート維持用の先行 Global Fallback Tap を張ってから旧出力を破棄する。
 
 ### 4.2 先行サンプルレートリセットと IO 停止検知・自動復旧
 
 1. **先行サンプルレートリセット**
-   - 別モニターへの切替時（`previousDeviceID != outputDevice.id`）および復旧リトライ時は、`AudioDeviceCreateIOProcID` / `AudioDeviceStart` の前に `resetSampleRateTimeline(deviceID:)`（48kHz ↔ 44.1kHz 各 0.25 秒トグル）を先行実行し、DisplayPort Audio の 10 秒タイムアウト（`OSStatus = 1937010544`）を回避する。
+   - 別モニターへの切替時（`previousDeviceID != outputDevice.id`）および復旧リトライ時は、`AudioDeviceCreateIOProcID` / `AudioDeviceStart` の前に `resetSampleRateTimeline(deviceID:settleInterval:)`（48kHz ↔ 44.1kHz、先行時は各 0.12 秒＝計 0.24 秒で高速切替、失敗リトライ時は各 0.25 秒トグル）を先行実行し、DisplayPort Audio の 10 秒タイムアウト（`OSStatus = 1937010544`）を回避する。
 2. **IO 停止（ゾンビ Tap）検知と復旧**
    - `outputRenderIOProc` 内で `callbackCount`（`Atomic<UInt64>`）をインクリメントする。
    - `AppCoordinator` の 66ms 監視ループで `audioEngine.isRunning && startingPairKey == nil` の間に約 2 秒（30 tick）以上 `callbackCount` が変化しない場合、まず `forcePreReset: true` で再起動を試みる。
@@ -168,3 +167,4 @@
 | `Apple Development` 固定署名・先行リセット・切替競合・バイパス UI 修正 | `done` | `build-app.sh`, `DualDisplayAudioEngine.swift`, `AppCoordinator.swift`, `MenuBarPopoverView.swift` |
 | 32 段階音量刻み・スパイク防止・両側再生維持 UX・全体デバッグ重大修正 | `done` | `AppCoordinator.swift`, `DualDisplayAudioEngine.swift`, `AudioCTRLViewModel.swift` |
 | ActiveApps 拡張・高コントラスト青トグル・UI/UX＆速度最適化 | `done` | `ProcessAudioMonitor.swift`, `MenuBarPopoverView.swift`, `SettingsView.swift`, `WindowDisplayTracker.swift`, `NowPlayingMonitor.swift` |
+| 通知音GlobalTap安定化・VoiceIME保護・再生画面維持Follow・切替高速化 | `done` | `DualDisplayAudioEngine.swift`, `ProcessAudioMonitor.swift`, `AppCoordinator.swift` |

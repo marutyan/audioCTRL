@@ -378,10 +378,12 @@ public final class AppCoordinator {
     }
 
     private func handleSessionsChanged(_ sessions: [AudioAppSession]) {
-        let wasBothPlaying = areBothDisplaysPlayingAudio()
+        let previousSides = playingDisplaySides()
         currentSessions = sessions
-        let isBothPlaying = areBothDisplaysPlayingAudio()
-        if viewModel.settings.mode == .windowFollow && wasBothPlaying && !isBothPlaying {
+        let nextSides = playingDisplaySides()
+        if viewModel.settings.mode == .windowFollow,
+           previousSides != nextSides,
+           nextSides.hasLeft != nextSides.hasRight {
             manualSideOverrideInFollow = nil
             evaluateEngineAndRouting()
         } else {
@@ -390,23 +392,22 @@ public final class AppCoordinator {
     }
 
     private func handleSnapshotChanged(_ snapshot: WindowTrackingSnapshot) {
-        let previousTarget = currentSnapshot.volumeTarget
+        let previousSides = playingDisplaySides()
         currentSnapshot = snapshot
         viewModel.activeVolumeTarget = snapshot.volumeTarget
-        if viewModel.settings.mode == .windowFollow && snapshot.volumeTarget != previousTarget {
-            if !areBothDisplaysPlayingAudio() {
-                manualSideOverrideInFollow = nil
-                evaluateEngineAndRouting()
-            } else {
-                syncEngineAndViewModelApps()
-            }
+        let nextSides = playingDisplaySides()
+        if viewModel.settings.mode == .windowFollow,
+           previousSides != nextSides,
+           nextSides.hasLeft != nextSides.hasRight {
+            manualSideOverrideInFollow = nil
+            evaluateEngineAndRouting()
         } else {
             syncEngineAndViewModelApps()
         }
     }
 
-    /// 左右双方のディスプレイに配置されたアプリが同時に再生中かを返す。
-    private func areBothDisplaysPlayingAudio() -> Bool {
+    /// 左右どちらのディスプレイに再生中アプリが存在するかを返す。
+    private func playingDisplaySides() -> (hasLeft: Bool, hasRight: Bool) {
         var hasLeft = false
         var hasRight = false
         for session in currentSessions where session.isPlaying {
@@ -419,10 +420,10 @@ public final class AppCoordinator {
                 break
             }
             if hasLeft && hasRight {
-                return true
+                break
             }
         }
-        return false
+        return (hasLeft, hasRight)
     }
 
     private func handleNowPlayingChanged(_ info: NowPlayingInfo?) {
@@ -437,20 +438,18 @@ public final class AppCoordinator {
             rightUID: settings.rightDeviceUID
         )
 
-        // 選択中の側（Manual は activeDisplaySide、Follow は UI 手動指定・両側再生維持・ウィンドウ位置）に対応する出力デバイスを決定する
+        // 選択中の側（Manual は activeDisplaySide、Follow は UI 手動指定・再生中プロセスがある画面を維持/追従）に対応する出力デバイスを決定する
         let desiredSide: DisplaySide = switch settings.mode {
         case .stereo:
             settings.activeDisplaySide
         case .windowFollow:
             if let override = manualSideOverrideInFollow {
                 override
-            } else if areBothDisplaysPlayingAudio() {
-                viewModel.activeOutputSide
             } else {
-                switch currentSnapshot.volumeTarget {
-                case .leftDisplay: .left
-                case .rightDisplay: .right
-                case .master: viewModel.activeOutputSide
+                switch playingDisplaySides() {
+                case (true, false): .left
+                case (false, true): .right
+                case (true, true), (false, false): viewModel.activeOutputSide
                 }
             }
         }
