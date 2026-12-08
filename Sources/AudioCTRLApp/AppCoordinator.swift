@@ -28,6 +28,9 @@ public final class AppCoordinator {
     private var activePairKey: String?
     private var startingPairKey: String?
     private var failedPairKey: String?
+    private var lastObservedCallbackCount: UInt64 = 0
+    private var stalledTickCount: Int = 0
+    private var recoveryAttemptedForKey: String?
     private var meterTask: Task<Void, Never>?
     private var testToneTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
@@ -149,9 +152,39 @@ public final class AppCoordinator {
                     let levels = self.audioEngine.currentMeterLevels()
                     self.viewModel.leftMeterLevel = levels.left
                     self.viewModel.rightMeterLevel = levels.right
+
+                    if self.startingPairKey == nil {
+                        let count = self.audioEngine.outputCallbackCount()
+                        if count != self.lastObservedCallbackCount {
+                            self.lastObservedCallbackCount = count
+                            self.stalledTickCount = 0
+                            self.recoveryAttemptedForKey = nil
+                        } else {
+                            self.stalledTickCount += 1
+                            // 約 2 秒間 IO コールバックが止まった場合はタイムライン復旧またはバイパス退避する
+                            if self.stalledTickCount >= 30 {
+                                self.stalledTickCount = 0
+                                if let currentKey = self.activePairKey,
+                                   self.recoveryAttemptedForKey != currentKey {
+                                    self.recoveryAttemptedForKey = currentKey
+                                    self.activePairKey = nil
+                                    self.failedPairKey = nil
+                                    self.evaluateEngineAndRouting(forcePreReset: true)
+                                } else {
+                                    self.failedPairKey = self.activePairKey
+                                    self.stopEngineAsync()
+                                    self.viewModel.isBypassed = true
+                                    self.viewModel.bypassReason = "Display audio stopped unexpectedly. Click Refresh to retry."
+                                    self.mediaKeyInterceptor.isBypassed = true
+                                }
+                            }
+                        }
+                    }
                 } else {
                     self.viewModel.leftMeterLevel = 0
                     self.viewModel.rightMeterLevel = 0
+                    self.stalledTickCount = 0
+                    self.lastObservedCallbackCount = 0
                 }
                 let trusted = PermissionsManager.isAccessibilityTrusted()
                 self.viewModel.accessibilityGranted = trusted
@@ -261,18 +294,29 @@ public final class AppCoordinator {
         currentDevices = devices
         viewModel.availableDevices = Self.disambiguatedDeviceItems(from: devices)
 
-        // 初回起動時など UID 未設定なら、内蔵スピーカー以外の2ch以上出力デバイスを自動仮割り当てする
+        // 未割り当てまたは未接続 UID の側があれば、内蔵スピーカー以外の2ch以上出力デバイスを自動補完する
         var settings = viewModel.settings
-        if settings.leftDeviceUID == nil && settings.rightDeviceUID == nil {
-            let externalCandidates = devices.filter {
-                $0.transportType != kAudioDeviceTransportTypeBuiltIn && $0.channelCount >= 2
-            }
-            if externalCandidates.count >= 2 {
-                settings.leftDeviceUID = externalCandidates[0].uid
-                settings.rightDeviceUID = externalCandidates[1].uid
-                viewModel.settings = settings
-                scheduleSave(settings)
-            }
+        let connectedUIDs = Set(devices.map(\.uid))
+        let externalCandidates = devices.filter {
+            $0.transportType != kAudioDeviceTransportTypeBuiltIn && $0.channelCount >= 2
+        }
+        .sorted { $0.uid < $1.uid }
+
+        var settingsUpdated = false
+        let leftValid = settings.leftDeviceUID.map { connectedUIDs.contains($0) } ?? false
+        let rightValid = settings.rightDeviceUID.map { connectedUIDs.contains($0) } ?? false
+
+        if !leftValid, let candidate = externalCandidates.first(where: { $0.uid != settings.rightDeviceUID }) {
+            settings.leftDeviceUID = candidate.uid
+            settingsUpdated = true
+        }
+        if !rightValid, let candidate = externalCandidates.first(where: { $0.uid != settings.leftDeviceUID }) {
+            settings.rightDeviceUID = candidate.uid
+            settingsUpdated = true
+        }
+        if settingsUpdated {
+            viewModel.settings = settings
+            scheduleSave(settings)
         }
 
         evaluateEngineAndRouting()
@@ -299,7 +343,7 @@ public final class AppCoordinator {
         syncEngineAndViewModelApps()
     }
 
-    private func evaluateEngineAndRouting() {
+    private func evaluateEngineAndRouting(forcePreReset: Bool = false) {
         let settings = viewModel.settings
         let pair = deviceManager.resolveDevices(
             leftUID: settings.leftDeviceUID,
@@ -381,10 +425,11 @@ public final class AppCoordinator {
         // 出力先デバイスが変わった場合はバックグラウンドキューで旧側停止→新側起動（＋必要時サンプルレート復旧）を実行する
         startingPairKey = targetKey
         activePairKey = nil
+        stalledTickCount = 0
+        lastObservedCallbackCount = 0
         viewModel.isBypassed = true
         viewModel.bypassReason = "Switching to \(target.side == .left ? "Left" : "Right") display..."
         mediaKeyInterceptor.isBypassed = true
-        syncSystemAndDefaultOutputDevices(preferredDeviceID: target.device.id)
 
         let engine = audioEngine
         let targetDevice = target.device
@@ -392,7 +437,7 @@ public final class AppCoordinator {
         engineQueue.async { [weak self] in
             engine.stop()
             do {
-                try engine.start(outputDevice: targetDevice, side: targetSide)
+                try engine.start(outputDevice: targetDevice, side: targetSide, preResetTimeline: forcePreReset)
                 Task { @MainActor [weak self] in
                     guard let self, self.startingPairKey == targetKey else {
                         engine.stop()
@@ -460,12 +505,16 @@ public final class AppCoordinator {
         }
 
         if let currentDefaultID = deviceManager.getDefaultOutputDeviceID(),
-           let currentDefault = currentDevices.first(where: { $0.id == currentDefaultID }),
-           currentDefault.transportType == kAudioDeviceTransportTypeBuiltIn {
-            if savedDefaultOutputDeviceID == nil {
-                savedDefaultOutputDeviceID = currentDefaultID
+           let currentDefault = currentDevices.first(where: { $0.id == currentDefaultID }) {
+            let assignedUIDs = Set([viewModel.settings.leftDeviceUID, viewModel.settings.rightDeviceUID].compactMap { $0 })
+            if currentDefault.transportType == kAudioDeviceTransportTypeBuiltIn {
+                if savedDefaultOutputDeviceID == nil {
+                    savedDefaultOutputDeviceID = currentDefaultID
+                }
+                _ = deviceManager.setDefaultOutputDevice(deviceID: targetExternalID)
+            } else if assignedUIDs.contains(currentDefault.uid), currentDefaultID != targetExternalID {
+                _ = deviceManager.setDefaultOutputDevice(deviceID: targetExternalID)
             }
-            _ = deviceManager.setDefaultOutputDevice(deviceID: targetExternalID)
         }
     }
 
