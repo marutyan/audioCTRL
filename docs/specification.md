@@ -11,6 +11,7 @@
 | 対象 OS | macOS 26 以降（検証環境: macOS 27.3 / Build 26C60, Apple Silicon） |
 | 開発言語・ツール | Swift 6.2 以降 / CoreAudio / CoreGraphics / SwiftUI / AppKit |
 | ビルド設定 | 非サンドボックス、ローカル常駐メニューバーアプリ（`LSUIElement = true`） |
+| コード署名 | ローカルキーチェーンの `Apple Development` 証明書を自動検出して固定署名（未検出時のみ ad-hoc `-`）。再ビルド・再起動時の TCC 権限（アクセシビリティ・オーディオ収録）を維持する。 |
 | 対象ハードウェア | Dell S2725QC × 2 台（USB-C ケーブル各 1 本で直挿し、各 2ch ステレオ出力） |
 | ハードウェア制約 | macOS 27.3 の DisplayPort Audio ドライバでは、同一型番 2 台の USB-C 接続時に同時再生（Aggregate Device / 独立同時 `AudioDeviceStart` とも）すると片方が 10 秒タイムアウト（`OSStatus = 1937010544 / 'stop'`）で停止するシーソー現象が発生する（[experiment-report-dual-dell-audio.md](experiment-report-dual-dell-audio.md)）。 |
 | 採用アーキテクチャ | **単一アクティブ出力切替 ＋ 自動サンプルレート復旧（B案）**。常に 1 台のディスプレイのみを出力駆動し、切替時・停止時にサンプルレートトグルでタイムラインを復旧する。 |
@@ -36,19 +37,19 @@
 
 | ファイル | 責務 |
 | --- | --- |
-| `App/AudioCTRLApp.swift` | `NSApplicationDelegate` によるメニューバー常駐（`NSStatusBar.system.statusItem`）、画面内クランプ付きフローティング `NSPanel` の開閉、外クリック／Esc による自動閉じ。 |
+| `AudioCTRLApp.swift` | `NSApplicationDelegate` によるメニューバー常駐（`NSStatusBar.system.statusItem`）、画面内クランプ付きフローティング `NSPanel` の開閉、外クリック／Esc による自動閉じ。 |
 | `AppCoordinator.swift` | 各サブシステム（デバイス・プロセス・ウィンドウ・Now Playing・メディアキー・エンジン）の統合制御、IO 停止監視と自動復旧、システム効果音／既定出力デバイスの追従制御。 |
 | `Audio/AudioDeviceManager.swift` | CoreAudio 出力デバイス列挙、`kAudioHardwarePropertyDevices` 監視、既定出力／システム効果音出力デバイスの読み書き、テストチャイム再生（440Hz / 523.25Hz）。 |
 | `Audio/DualDisplayAudioEngine.swift` | CoreAudio Process Tap（アプリ別 Tap 31 スロット＋フォールバック Global Tap）の生成、SPSC リングバッファ経由の 2ch ステレオミキシング、先行サンプルレートリセット、IO コールバック監視用カウンタ提供。 |
 | `Audio/ProcessAudioMonitor.swift` | 音声出力中プロセス（`AudioAppSession`）の列挙と変更監視。 |
 | `System/WindowDisplayTracker.swift` | `NSWorkspace` / `CGWindowListCopyWindowInfo` / `NSScreen` による前面ウィンドウ位置の監視。 |
 | `System/MediaKeyInterceptor.swift` | `CGEventTap` による音量キー（F10/F11/F12）と `Option + Shift` 微調整の横取り。 |
-| `System/NowPlayingMonitor.swift` | `MediaRemote.framework` 動的ロードによる再生中メディア情報・アートワーク監視。 |
-| `System/PermissionsManager.swift` | アクセシビリティ権限の確認・要求・システム設定画面の起動、`SMAppService` によるログイン時起動設定。 |
+| `System/NowPlayingMonitor.swift` | `MediaRemote.framework` 動的ロードによる 1.5 秒間隔ポーリングでの再生中メディア情報・アートワーク監視。 |
+| `System/PermissionsManager.swift` | アクセシビリティ権限の確認・要求・システム設定画面起動、Audio Capture 設定画面起動、`SMAppService` によるログイン時起動設定。 |
 | `UI/AudioCTRLViewModel.swift` | `@Observable` による UI バインディング状態管理と同期／個別音量操作のディスパッチ。 |
-| `UI/MenuBarPopoverView.swift` | メニューバーパネルのメイン UI（モード切替、Left/Right スピーカーカード、Master Volume、Active Apps リスト）。 |
+| `UI/MenuBarPopoverView.swift` | メニューバーパネルのメイン UI（モード切替、Left/Right スピーカーカード、Master Volume、Active Apps リスト、バイパスバナーの Retry 操作）。 |
 | `UI/SettingsView.swift` | `Displays`（デバイス割当・テスト音・Swap L↔R・システム効果音・ログイン起動・権限）と `Audio`（チューニング）の 2 タブ設定 UI。 |
-| `UI/VolumeHUDPanel.swift` | 音量変更時に表示する高コントラスト HUD パネル。 |
+| `UI/VolumeHUDPanel.swift` | 音量変更時に表示する高コントラスト HUD パネル（`.ultraThinMaterial` と暗色オーバーレイ背景）。 |
 
 ---
 
@@ -131,12 +132,12 @@
 | `leftDeviceUID` | `String?` | `nil` | 左ディスプレイ用 CoreAudio UID（起動時自動補完） |
 | `rightDeviceUID` | `String?` | `nil` | 右ディスプレイ用 CoreAudio UID（起動時自動補完） |
 | `swapDisplays` | `Bool` | `false` | 常に `false` へ正規化（UID 入替で左右交換） |
-| `stereoWidth` | `Double` | `1.0` | ステレオ幅（`0.0...1.0`） |
+| `stereoWidth` | `Double` | `1.0` | ステレオ幅（`0.0...1.0`、単一出力モードでは予約項目・`1.0` 固定） |
 | `balance` | `Double` | `0.0` | 左右バランス（`-1.0...1.0`） |
-| `leftDelayMs` / `rightDelayMs` | `Double` | `0.0` | 遅延補正時間 [ms]（`0.0...50.0`） |
+| `leftDelayMs` / `rightDelayMs` | `Double` | `0.0` | 遅延補正時間 [ms]（`0.0...50.0`、単一出力モードでは予約項目） |
 | `masterVolume` / `leftVolume` / `rightVolume` | `Double` | `0.7` | 正規化音量（`0.0...1.0`） |
 | `masterMuted` / `leftMuted` / `rightMuted` | `Bool` | `false` | ミュート状態 |
-| `appOverrides` | `[String: AppRoutingOverride]` | `[:]` | アプリ別ルーティング上書き |
+| `appOverrides` | `[String: AppRoutingOverride]` | `[:]` | アプリ別ルーティング上書き（単一出力モードでは予約項目） |
 | `appVolumes` | `[String: Double]` | `[:]` | アプリ別音量（未指定時は `1.0`） |
 | `appMuted` | `[String: Bool]` | `[:]` | アプリ別ミュート |
 | `launchAtLogin` | `Bool` | `false` | ログイン時自動起動 |
@@ -161,4 +162,5 @@
 | 三乗音量カーブ・左右同期＋UI個別音量・二重減衰解消 | `done` | `AudioDSP.swift`, `Models.swift`, `AudioCTRLViewModel.swift` |
 | 片側未割り当て自動補完・IO停止検知自動復旧・既定出力追従 | `done` | `AppCoordinator.swift`, PR #12 |
 | `Swap L ↔ R` 二重反転防止（`swapDisplays` 正規化） | `done` | `AppCoordinator.swift` |
-| 本仕様書と実コードの並列デバッグ＆クロスレビュー | `in_progress` | 次工程で実施 |
+| 本仕様書と実コードの並列デバッグ＆クロスレビュー | `done` | 3 領域独立レビュー完了・重大 4 件を修正 |
+| `Apple Development` 固定署名・先行リセット・切替競合・バイパス UI 修正 | `done` | `build-app.sh`, `DualDisplayAudioEngine.swift`, `AppCoordinator.swift`, `MenuBarPopoverView.swift` |

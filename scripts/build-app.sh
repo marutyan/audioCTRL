@@ -30,7 +30,13 @@ mkdir -p "${APP_BUNDLE}/Contents/Resources"
 cp "${EXECUTABLE}" "${APP_BUNDLE}/Contents/MacOS/AudioCTRLApp"
 cp "${ROOT_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 
-echo "==> Ad-hoc codesigning ${APP_BUNDLE}..."
-codesign --force --deep --sign - "${APP_BUNDLE}"
+SIGN_IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}')}"
+if [[ -n "${SIGN_IDENTITY}" ]]; then
+    echo "==> Codesigning ${APP_BUNDLE} with '${SIGN_IDENTITY}'..."
+    codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+else
+    echo "==> Ad-hoc codesigning ${APP_BUNDLE}..."
+    codesign --force --deep --sign - "${APP_BUNDLE}"
+fi
 
 echo "==> Done: ${APP_BUNDLE}"
