@@ -1,15 +1,31 @@
+import AppKit
 import AudioCTRLCore
 import SwiftUI
+
+/// アプリの起動完了後・終了前にコーディネータのライフサイクルを接続するデリゲート。
+@MainActor
+final class AudioCTRLAppDelegate: NSObject, NSApplicationDelegate {
+    var coordinator: AppCoordinator?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        coordinator?.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        coordinator?.stop()
+    }
+}
 
 /// メニューバー常駐アプリ `audioCTRL` のエントリポイント。
 @main
 struct AudioCTRLApp: App {
+    @NSApplicationDelegateAdaptor(AudioCTRLAppDelegate.self) private var appDelegate
     @State private var coordinator: AppCoordinator
 
     init() {
         let coordinator = AppCoordinator()
-        coordinator.start()
         _coordinator = State(initialValue: coordinator)
+        appDelegate.coordinator = coordinator
     }
 
     var body: some Scene {

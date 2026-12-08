@@ -16,27 +16,33 @@ private final class VolumeHUDState {
 @MainActor
 public final class VolumeHUDController {
     private let state = VolumeHUDState()
-    private let panel: NSPanel
+    private var panel: NSPanel?
     private var dismissTask: Task<Void, Never>?
 
     private let panelSize = NSSize(width: 300, height: 64)
 
-    /// フローティング HUD パネルを初期化する。
-    public init() {
+    /// フローティング HUD コントローラを初期化する（パネル生成は初回表示時まで遅延）。
+    public init() {}
+
+    /// 必要時にのみ `NSPanel` と `NSHostingView` を生成して返す。
+    private func ensurePanel() -> NSPanel {
+        if let existing = panel {
+            return existing
+        }
         let contentRect = NSRect(origin: .zero, size: panelSize)
-        let panel = NSPanel(
+        let created = NSPanel(
             contentRect: contentRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        panel.level = .floating
-        panel.ignoresMouseEvents = true
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [
+        created.level = .floating
+        created.ignoresMouseEvents = true
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = false
+        created.hidesOnDeactivate = false
+        created.collectionBehavior = [
             .canJoinAllSpaces,
             .stationary,
             .ignoresCycle,
@@ -46,9 +52,10 @@ public final class VolumeHUDController {
         let hostingView = NSHostingView(rootView: VolumeHUDView(state: state))
         hostingView.frame = contentRect
         hostingView.autoresizingMask = [.width, .height]
-        panel.contentView = hostingView
+        created.contentView = hostingView
 
-        self.panel = panel
+        self.panel = created
+        return created
     }
 
     /// 指定されたターゲットと音量で HUD を 1.4 秒表示し、その後滑らかにフェードアウトする。
@@ -59,16 +66,17 @@ public final class VolumeHUDController {
         state.volume = min(max(volume, 0.0), 1.0)
         state.isMuted = isMuted
 
-        positionAtBottomCenter()
+        let activePanel = ensurePanel()
+        positionAtBottomCenter(panel: activePanel)
 
-        if !panel.isVisible {
-            panel.alphaValue = 0.0
-            panel.orderFrontRegardless()
+        if !activePanel.isVisible {
+            activePanel.alphaValue = 0.0
+            activePanel.orderFrontRegardless()
         }
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.16
-            panel.animator().alphaValue = 1.0
+            activePanel.animator().alphaValue = 1.0
         }
 
         dismissTask = Task { [weak self] in
@@ -77,15 +85,15 @@ public final class VolumeHUDController {
             } catch {
                 return
             }
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, let currentPanel = self.panel else { return }
 
             await NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.25
-                self.panel.animator().alphaValue = 0.0
+                currentPanel.animator().alphaValue = 0.0
             }
 
             guard !Task.isCancelled else { return }
-            self.panel.orderOut(nil)
+            currentPanel.orderOut(nil)
         }
     }
 
@@ -93,10 +101,10 @@ public final class VolumeHUDController {
     public func hide() {
         dismissTask?.cancel()
         dismissTask = nil
-        panel.orderOut(nil)
+        panel?.orderOut(nil)
     }
 
-    private func positionAtBottomCenter() {
+    private func positionAtBottomCenter(panel: NSPanel) {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let originX = visibleFrame.midX - (panelSize.width / 2.0)

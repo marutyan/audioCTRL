@@ -74,10 +74,8 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
         stateLock.withLock { $0.sessions }
     }
 
-    /// モニタを初期化し、初回スキャンを行う。
-    public init() {
-        _ = refreshSessions()
-    }
+    /// モニタを初期化する。
+    public init() {}
 
     deinit {
         stopMonitoring()
