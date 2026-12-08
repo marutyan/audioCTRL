@@ -19,7 +19,7 @@ public final class VolumeHUDController {
     private var panel: NSPanel?
     private var dismissTask: Task<Void, Never>?
 
-    private let panelSize = NSSize(width: 300, height: 64)
+    private let panelSize = NSSize(width: 320, height: 70)
 
     /// フローティング HUD コントローラを初期化する（パネル生成は初回表示時まで遅延）。
     public init() {}
@@ -40,7 +40,7 @@ public final class VolumeHUDController {
         created.ignoresMouseEvents = true
         created.isOpaque = false
         created.backgroundColor = .clear
-        created.hasShadow = false
+        created.hasShadow = true
         created.hidesOnDeactivate = false
         created.collectionBehavior = [
             .canJoinAllSpaces,
@@ -123,21 +123,22 @@ private struct VolumeHUDView: View {
             HStack(spacing: 14) {
                 Image(systemName: iconName)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(state.isMuted ? Color.red : Color.primary)
-                    .frame(width: 34, height: 34)
+                    .foregroundStyle(badgeForegroundColor)
+                    .frame(width: 36, height: 36)
                     .background(
-                        Color.primary.opacity(0.08),
+                        badgeBackgroundColor,
                         in: Circle()
                     )
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline) {
                         Text(targetTitle)
                             .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.9))
                         Spacer()
                         Text(state.isMuted ? "Muted" : "\(Int((state.volume * 100.0).rounded()))%")
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(state.isMuted ? Color.red : Color.secondary)
+                            .font(.system(size: 15, weight: .bold).monospacedDigit())
+                            .foregroundStyle(state.isMuted ? Color.red : Color.white)
                     }
 
                     HStack(spacing: 3) {
@@ -147,15 +148,34 @@ private struct VolumeHUDView: View {
 
                             RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                                 .fill(segmentColor(isFilled: isFilled))
-                                .frame(height: 6)
+                                .frame(height: 8)
                         }
                     }
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .frame(width: 300, height: 64)
-            .glassEffect(.regular, in: Capsule())
+            .frame(width: 320, height: 70)
+            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(0.76), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.white.opacity(0.25), lineWidth: 1)
+            )
+        }
+    }
+
+    private var badgeForegroundColor: Color {
+        if state.isMuted { return .red }
+        return .white
+    }
+
+    private var badgeBackgroundColor: Color {
+        if state.isMuted { return Color.red.opacity(0.24) }
+        switch state.target {
+        case .leftDisplay: return Color.blue.opacity(0.85)
+        case .rightDisplay: return Color.teal.opacity(0.85)
+        case .master: return Color.white.opacity(0.18)
         }
     }
 
@@ -186,6 +206,6 @@ private struct VolumeHUDView: View {
         if state.isMuted {
             return Color.red.opacity(0.35)
         }
-        return isFilled ? Color.primary : Color.primary.opacity(0.18)
+        return isFilled ? Color.white : Color.white.opacity(0.18)
     }
 }
