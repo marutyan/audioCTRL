@@ -237,9 +237,11 @@ public final class NowPlayingMonitor {
     private var pollingTask: Task<Void, Never>?
     private var isRunning = false
     private var refreshGeneration: UInt64 = 0
+    private var consecutiveNilCount = 0
 
-    /// ポーリング間隔（1.5秒）。
-    private static let pollingInterval: Duration = .milliseconds(1500)
+    /// ポーリング間隔（通常 1.5秒、連続取得不可時は 15秒へバックオフ）。
+    private static let activePollingInterval: Duration = .milliseconds(1500)
+    private static let idlePollingInterval: Duration = .seconds(15)
 
     /// モニターを初期化する。
     public init(onNowPlayingChanged: (@MainActor (NowPlayingInfo?) -> Void)? = nil) {
@@ -258,7 +260,10 @@ public final class NowPlayingMonitor {
         refresh()
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.pollingInterval)
+                let interval = (self?.consecutiveNilCount ?? 0) >= 4
+                    ? Self.idlePollingInterval
+                    : Self.activePollingInterval
+                try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self, self.isRunning else { break }
                 self.refresh()
             }
@@ -293,9 +298,11 @@ public final class NowPlayingMonitor {
 
     private func applyPayload(_ payload: RawNowPlayingPayload?) {
         guard let payload else {
+            consecutiveNilCount = min(consecutiveNilCount + 1, 100)
             publishIfChanged(nil)
             return
         }
+        consecutiveNilCount = 0
         let artwork = payload.artworkData.flatMap { NSImage(data: $0) }
         let info = NowPlayingInfo(
             bundleID: payload.bundleID,

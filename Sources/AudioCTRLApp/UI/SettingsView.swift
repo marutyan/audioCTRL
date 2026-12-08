@@ -47,6 +47,7 @@ public struct SettingsView: View {
                     .padding(.horizontal, 11)
                     .padding(.vertical, 4)
                     .background(Color.blue, in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
         }
@@ -68,6 +69,7 @@ public struct SettingsView: View {
                             isSelected ? Color.blue : Color.clear,
                             in: Capsule()
                         )
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -96,6 +98,9 @@ public struct SettingsView: View {
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                         .font(.system(size: 10.5, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
@@ -280,18 +285,21 @@ public struct SettingsView: View {
                     in: Capsule()
                 )
 
-            Button(primaryActionTitle) {
+            Button {
                 onPrimaryAction()
+            } label: {
+                Text(primaryActionTitle)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(isGranted ? Color.secondary : Color.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(
+                        isGranted ? Color.primary.opacity(0.1) : Color.blue,
+                        in: Capsule()
+                    )
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(isGranted ? Color.secondary : Color.white)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(
-                isGranted ? Color.primary.opacity(0.1) : Color.blue,
-                in: Capsule()
-            )
         }
     }
 
@@ -352,22 +360,22 @@ private struct HighContrastBlueSwitchStyle: ToggleStyle {
     private static let activeBlue = Color(red: 0.0, green: 0.48, blue: 1.0)
 
     func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer(minLength: 8)
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    configuration.isOn.toggle()
-                }
-            } label: {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                configuration.isOn.toggle()
+            }
+        } label: {
+            HStack {
+                configuration.label
+                Spacer(minLength: 8)
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                     Capsule()
-                        .fill(configuration.isOn ? Self.activeBlue : Color.primary.opacity(0.24))
+                        .fill(configuration.isOn ? Self.activeBlue : Color.primary.opacity(0.32))
                         .frame(width: 34, height: 20)
                         .overlay(
                             Capsule()
                                 .strokeBorder(
-                                    configuration.isOn ? Self.activeBlue.opacity(0.9) : Color.primary.opacity(0.22),
+                                    configuration.isOn ? Self.activeBlue.opacity(0.9) : Color.primary.opacity(0.28),
                                     lineWidth: 0.8
                                 )
                         )
@@ -379,9 +387,10 @@ private struct HighContrastBlueSwitchStyle: ToggleStyle {
                         .padding(2)
                 }
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityValue(configuration.isOn ? "On" : "Off")
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
     }
 }

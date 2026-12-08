@@ -44,7 +44,7 @@
 | `Audio/ProcessAudioMonitor.swift` | 音声出力中プロセス（`AudioAppSession`）の列挙と変更監視。 |
 | `System/WindowDisplayTracker.swift` | `NSWorkspace` / `CGWindowListCopyWindowInfo` / `NSScreen` による前面ウィンドウ位置の監視。 |
 | `System/MediaKeyInterceptor.swift` | `CGEventTap` による音量キー（F10/F11/F12）と `Option + Shift` 微調整の横取り。 |
-| `System/NowPlayingMonitor.swift` | `MediaRemote.framework` 動的ロードによる 1.5 秒間隔ポーリングでの再生中メディア情報・アートワーク監視。 |
+| `System/NowPlayingMonitor.swift` | `MediaRemote.framework` 動的ロードによる再生中メディア情報・アートワーク監視（通常 1.5 秒、連続取得不可時は 15 秒へバックオフ）。 |
 | `System/PermissionsManager.swift` | アクセシビリティ権限の確認・要求・システム設定画面起動、Audio Capture 設定画面起動、`SMAppService` によるログイン時起動設定。 |
 | `UI/AudioCTRLViewModel.swift` | `@Observable` による UI バインディング状態管理と同期／個別音量操作のディスパッチ。 |
 | `UI/MenuBarPopoverView.swift` | メニューバーパネルのメイン UI（モード切替、Left/Right スピーカーカード、Master Volume、Active Apps リスト、バイパスバナーの Retry 操作）。 |
@@ -167,3 +167,4 @@
 | 本仕様書と実コードの並列デバッグ＆クロスレビュー | `done` | 3 領域独立レビュー完了・重大 4 件を修正 |
 | `Apple Development` 固定署名・先行リセット・切替競合・バイパス UI 修正 | `done` | `build-app.sh`, `DualDisplayAudioEngine.swift`, `AppCoordinator.swift`, `MenuBarPopoverView.swift` |
 | 32 段階音量刻み・スパイク防止・両側再生維持 UX・全体デバッグ重大修正 | `done` | `AppCoordinator.swift`, `DualDisplayAudioEngine.swift`, `AudioCTRLViewModel.swift` |
+| ActiveApps 拡張・高コントラスト青トグル・UI/UX＆速度最適化 | `done` | `ProcessAudioMonitor.swift`, `MenuBarPopoverView.swift`, `SettingsView.swift`, `WindowDisplayTracker.swift`, `NowPlayingMonitor.swift` |
