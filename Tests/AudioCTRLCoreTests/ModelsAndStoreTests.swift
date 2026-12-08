@@ -16,8 +16,8 @@ struct ModelsAndStoreTests {
         #expect(settings.leftDelayMs == 0.0)
         #expect(settings.rightDelayMs == 0.0)
         #expect(settings.masterVolume == 0.7)
-        #expect(settings.leftVolume == 0.7)
-        #expect(settings.rightVolume == 0.7)
+        #expect(settings.leftVolume == 1.0)
+        #expect(settings.rightVolume == 1.0)
         #expect(settings.masterMuted == false)
         #expect(settings.leftMuted == false)
         #expect(settings.rightMuted == false)
@@ -46,7 +46,7 @@ struct ModelsAndStoreTests {
         #expect(decoded.appOverrides == ["com.apple.Safari": .left])
         // 未指定項目は既定値
         #expect(decoded.stereoWidth == 1.0)
-        #expect(decoded.leftVolume == 0.7)
+        #expect(decoded.leftVolume == 1.0)
         #expect(decoded.launchAtLogin == false)
     }
 

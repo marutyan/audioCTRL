@@ -734,9 +734,9 @@ private final class RenderEngineContext: @unchecked Sendable {
     let outputSampleRate: Double
     let slots: [TapSlotState]
 
-    let masterGainBits = Atomic<UInt32>(Float(0.7).bitPattern)
-    let leftDisplayGainBits = Atomic<UInt32>(Float(0.7).bitPattern)
-    let rightDisplayGainBits = Atomic<UInt32>(Float(0.7).bitPattern)
+    let masterGainBits = Atomic<UInt32>(AudioDSP.volumeToLinearGain(0.7).bitPattern)
+    let leftDisplayGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
+    let rightDisplayGainBits = Atomic<UInt32>(Float(1.0).bitPattern)
     let stereoWidthBits = Atomic<UInt64>(Double(1.0).bitPattern)
     let balanceBits = Atomic<UInt64>(Double(0.0).bitPattern)
     let leftDelayMsBits = Atomic<UInt64>(Double(0.0).bitPattern)
@@ -745,7 +745,7 @@ private final class RenderEngineContext: @unchecked Sendable {
     let outputSideRaw = Atomic<UInt32>(0)
 
     let meterPair: AtomicMeterPair
-    var smoothedScale: Float = 0.7
+    var smoothedScale: Float = 0.49
 
     // 出力 IOProc スレッド専用の事前確保済みスクラッチバッファとディレイライン。
     let readScratch: UnsafeMutablePointer<Float>

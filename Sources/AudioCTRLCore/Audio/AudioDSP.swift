@@ -25,10 +25,7 @@ public struct QuadSample: Sendable, Equatable {
 
 /// 純粋関数ベースのオーディオ DSP ミキサー群。
 public enum AudioDSP {
-    /// 音量変換に用いる最小デシベル値（-60 dB）。
-    public static let minGainDecibels: Double = -60.0
-
-    /// 正規化音量（`0.0...1.0`）を対数カーブ（-60dB〜0dB）でリニアゲインへ変換する。
+    /// 正規化音量（`0.0...1.0`）を二乗カーブ（`volume * volume`、例: `0.5 -> 0.25 (-12 dB)`）でリニアゲインへ変換する。
     /// `0.0` 以下は厳密に `0.0`、`1.0` 以上は厳密に `1.0` を返す。
     public static func volumeToLinearGain(_ volume: Double) -> Float {
         if volume <= 0.0 || !volume.isFinite {
@@ -37,9 +34,7 @@ public enum AudioDSP {
         if volume >= 1.0 {
             return 1.0
         }
-        // dB = -60 * (1 - volume) -> linear = 10^(dB / 20)
-        let db = minGainDecibels * (1.0 - volume)
-        return Float(pow(10.0, db / 20.0))
+        return Float(volume * volume)
     }
 
     /// ミュート状態を考慮した実効リニアゲインを返す。

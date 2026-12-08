@@ -133,9 +133,9 @@ public struct AudioSettings: Codable, Sendable, Equatable {
     public var rightDelayMs: Double
     /// マスター音量（`0.0...1.0`、既定値: `0.7`）。
     public var masterVolume: Double
-    /// 左ディスプレイ音量（`0.0...1.0`、既定値: `0.7`）。
+    /// 左ディスプレイ音量（`0.0...1.0`、既定値: `1.0`）。
     public var leftVolume: Double
-    /// 右ディスプレイ音量（`0.0...1.0`、既定値: `0.7`）。
+    /// 右ディスプレイ音量（`0.0...1.0`、既定値: `1.0`）。
     public var rightVolume: Double
     /// マスターミュート状態（既定値: `false`）。
     public var masterMuted: Bool
@@ -166,8 +166,8 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         leftDelayMs: Double = 0.0,
         rightDelayMs: Double = 0.0,
         masterVolume: Double = 0.7,
-        leftVolume: Double = 0.7,
-        rightVolume: Double = 0.7,
+        leftVolume: Double = 1.0,
+        rightVolume: Double = 1.0,
         masterMuted: Bool = false,
         leftMuted: Bool = false,
         rightMuted: Bool = false,
