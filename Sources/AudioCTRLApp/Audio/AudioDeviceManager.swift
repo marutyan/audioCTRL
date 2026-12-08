@@ -241,6 +241,37 @@ public final class AudioDeviceManager: @unchecked Sendable {
         return status == noErr
     }
 
+    /// DisplayPort Audio のタイムライン詰まりを解消するためサンプルレートを一時的にトグルして元へ戻す。
+    public func resetSampleRateTimeline(deviceID: AudioDeviceID) {
+        let originalRate = Self.readNominalSampleRate(deviceID: deviceID) ?? 48_000.0
+        let alternateRate: Double = (originalRate == 44_100.0) ? 48_000.0 : 44_100.0
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var temp = alternateRate
+        _ = AudioObjectSetPropertyData(
+            deviceID,
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<Double>.size),
+            &temp
+        )
+        Thread.sleep(forTimeInterval: 0.25)
+        var restore = originalRate
+        _ = AudioObjectSetPropertyData(
+            deviceID,
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<Double>.size),
+            &restore
+        )
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+
     /// 指定した出力デバイスへ 0.5 秒のフェードイン/アウト付きサイン波テストチャイムを再生する。
     /// - Returns: 再生開始に成功した場合は `true`、デバイス応答失敗時は `false`。
     @discardableResult
@@ -265,7 +296,11 @@ public final class AudioDeviceManager: @unchecked Sendable {
             return false
         }
 
-        let startStatus = AudioDeviceStart(deviceID, procID)
+        var startStatus = AudioDeviceStart(deviceID, procID)
+        if startStatus != noErr {
+            resetSampleRateTimeline(deviceID: deviceID)
+            startStatus = AudioDeviceStart(deviceID, procID)
+        }
         guard startStatus == noErr else {
             AudioDeviceDestroyIOProcID(deviceID, procID)
             Unmanaged<TestToneContext>.fromOpaque(clientData).release()

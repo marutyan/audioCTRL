@@ -116,8 +116,8 @@ public struct MenuBarPopoverView: View {
                         ),
                         isMuted: viewModel.settings.leftMuted,
                         meterLevel: viewModel.leftMeterLevel,
-                        isWindowFollowActive: viewModel.settings.mode == .windowFollow
-                            && viewModel.activeVolumeTarget == .leftDisplay,
+                        isActiveOutput: viewModel.activeOutputSide == .left,
+                        onSelectSide: { viewModel.setActiveDisplaySide(.left) },
                         onToggleMute: { viewModel.toggleMute(for: .left) }
                     )
 
@@ -131,15 +131,14 @@ public struct MenuBarPopoverView: View {
                         ),
                         isMuted: viewModel.settings.rightMuted,
                         meterLevel: viewModel.rightMeterLevel,
-                        isWindowFollowActive: viewModel.settings.mode == .windowFollow
-                            && viewModel.activeVolumeTarget == .rightDisplay,
+                        isActiveOutput: viewModel.activeOutputSide == .right,
+                        onSelectSide: { viewModel.setActiveDisplaySide(.right) },
                         onToggleMute: { viewModel.toggleMute(for: .right) }
                     )
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
-                if viewModel.settings.mode == .stereo {
-                    masterVolumeCard
-                }
+                masterVolumeCard
 
                 appRoutingSection
             }
@@ -212,8 +211,8 @@ public struct MenuBarPopoverView: View {
     private var modeSegmentedControl: some View {
         HStack(spacing: 4) {
             modeSegmentButton(
-                title: "Stereo",
-                systemImage: "hifispeaker.2.fill",
+                title: "Manual",
+                systemImage: "hand.tap.fill",
                 mode: .stereo
             )
             modeSegmentButton(
@@ -254,8 +253,8 @@ public struct MenuBarPopoverView: View {
                 Text("Master")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
-                Text("Stereo Output")
-                    .font(.system(size: 10.5))
+                Text(viewModel.activeOutputSide == .left ? "Output: Left" : "Output: Right")
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
             }
 
@@ -293,7 +292,7 @@ public struct MenuBarPopoverView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("Route / Vol")
+                Text("Volume")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
@@ -380,7 +379,8 @@ private struct DisplaySpeakerCard: View {
     @Binding var volume: Double
     let isMuted: Bool
     let meterLevel: Float
-    let isWindowFollowActive: Bool
+    let isActiveOutput: Bool
+    let onSelectSide: () -> Void
     let onToggleMute: () -> Void
 
     var body: some View {
@@ -392,7 +392,7 @@ private struct DisplaySpeakerCard: View {
                     .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
                     .background(
-                        isWindowFollowActive ? Color.accentColor : badgeColor.opacity(0.85),
+                        isActiveOutput ? Color.blue : badgeColor.opacity(0.65),
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
 
@@ -415,14 +415,18 @@ private struct DisplaySpeakerCard: View {
                     action: onToggleMute
                 )
             }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onSelectSide()
+            }
 
-            if isWindowFollowActive {
+            if isActiveOutput {
                 Text("Active")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.blue)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.16), in: Capsule())
+                    .background(Color.blue.opacity(0.16), in: Capsule())
             }
 
             LevelMeterBar(level: isMuted ? 0 : meterLevel)
@@ -437,12 +441,12 @@ private struct DisplaySpeakerCard: View {
             }
         }
         .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(
-                    isWindowFollowActive ? Color.accentColor.opacity(0.7) : Color.clear,
+                    isActiveOutput ? Color.blue.opacity(0.85) : Color.clear,
                     lineWidth: 1.5
                 )
         )
@@ -515,22 +519,6 @@ private struct ActiveAppRow: View {
                 }
 
                 Spacer(minLength: 4)
-
-                Picker(
-                    "Output",
-                    selection: Binding(
-                        get: { app.override },
-                        set: { onSelectOverride($0) }
-                    )
-                ) {
-                    Text("Auto").tag(AppRoutingOverride.auto)
-                    Text("L").tag(AppRoutingOverride.left)
-                    Text("R").tag(AppRoutingOverride.right)
-                    Text("Both").tag(AppRoutingOverride.both)
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 74)
             }
 
             HStack(spacing: 8) {

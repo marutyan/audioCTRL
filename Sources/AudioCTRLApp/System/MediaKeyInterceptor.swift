@@ -5,10 +5,10 @@ import os
 
 /// 横取りしたメディアキー操作の種類。
 public enum MediaKeyAction: Sendable, Equatable {
-    /// 音量アップ（F12）。
-    case volumeUp
-    /// 音量ダウン（F11）。
-    case volumeDown
+    /// 音量アップ（F12）。`fine` が `true` の場合は 1/4 ステップ。
+    case volumeUp(fine: Bool)
+    /// 音量ダウン（F11）。`fine` が `true` の場合は 1/4 ステップ。
+    case volumeDown(fine: Bool)
     /// ミュート切り替え（F10）。
     case muteToggle
 }
@@ -202,12 +202,14 @@ public final class MediaKeyInterceptor: @unchecked Sendable {
             return nil
         }
 
+        let isFine = nsEvent.modifierFlags.contains([.option, .shift])
+
         let action: MediaKeyAction
         switch keyCode {
         case Self.keyTypeSoundUp:
-            action = .volumeUp
+            action = .volumeUp(fine: isFine)
         case Self.keyTypeSoundDown:
-            action = .volumeDown
+            action = .volumeDown(fine: isFine)
         case Self.keyTypeMute:
             action = .muteToggle
         default:

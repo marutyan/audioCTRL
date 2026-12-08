@@ -85,6 +85,8 @@ public final class AudioCTRLViewModel {
     public var bypassReason: String?
     /// 現在のキーボード音量操作等の対象。
     public var activeVolumeTarget: VolumeTarget
+    /// 1台出力駆動時に現在鳴っているディスプレイ側。
+    public var activeOutputSide: DisplaySide
     /// 左スピーカーの出力レベルメーター値（`0.0...1.0`）。
     public var leftMeterLevel: Float
     /// 右スピーカーの出力レベルメーター値（`0.0...1.0`）。
@@ -120,6 +122,8 @@ public final class AudioCTRLViewModel {
     public var onOpenAudioCaptureSettings: (() -> Void)?
     /// アクセシビリティ権限プロンプトを直接表示するよう要求するコールバック。
     public var onRequestAccessibilityPermission: (() -> Void)?
+    /// 出力先ディスプレイの手動選択を要求するコールバック。
+    public var onSelectActiveSide: ((DisplaySide) -> Void)?
     /// ログイン時自動起動の切り替えを要求するコールバック。
     public var onToggleLaunchAtLogin: ((Bool) -> Void)?
     /// アプリケーション終了を要求するコールバック。
@@ -131,6 +135,7 @@ public final class AudioCTRLViewModel {
         isBypassed: Bool = false,
         bypassReason: String? = nil,
         activeVolumeTarget: VolumeTarget = .master,
+        activeOutputSide: DisplaySide = .left,
         leftMeterLevel: Float = 0,
         rightMeterLevel: Float = 0,
         availableDevices: [AudioOutputDeviceItem] = [],
@@ -144,6 +149,7 @@ public final class AudioCTRLViewModel {
         self.isBypassed = isBypassed
         self.bypassReason = bypassReason
         self.activeVolumeTarget = activeVolumeTarget
+        self.activeOutputSide = activeOutputSide
         self.leftMeterLevel = leftMeterLevel
         self.rightMeterLevel = rightMeterLevel
         self.availableDevices = availableDevices
@@ -158,6 +164,14 @@ public final class AudioCTRLViewModel {
     public func setMode(_ mode: OperationMode) {
         guard settings.mode != mode else { return }
         settings.mode = mode
+        onSettingsChanged?(settings)
+    }
+
+    /// 出力先ディスプレイ側を手動選択して通知する。
+    public func setActiveDisplaySide(_ side: DisplaySide) {
+        settings.activeDisplaySide = side
+        activeOutputSide = side
+        onSelectActiveSide?(side)
         onSettingsChanged?(settings)
     }
 
