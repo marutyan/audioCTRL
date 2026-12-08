@@ -115,6 +115,8 @@ private func rectsEqual(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
 public struct AudioSettings: Codable, Sendable, Equatable {
     /// 動作モード（既定値: `.stereo`）。
     public var mode: OperationMode
+    /// 1台出力時に優先して鳴らすディスプレイ側（既定値: `.left`）。
+    public var activeDisplaySide: DisplaySide
     /// 左ディスプレイ用オーディオデバイスの UID。
     public var leftDeviceUID: String?
     /// 右ディスプレイ用オーディオデバイスの UID。
@@ -155,6 +157,7 @@ public struct AudioSettings: Codable, Sendable, Equatable {
     /// 既定値付きで設定を初期化する。
     public init(
         mode: OperationMode = .stereo,
+        activeDisplaySide: DisplaySide = .left,
         leftDeviceUID: String? = nil,
         rightDeviceUID: String? = nil,
         swapDisplays: Bool = false,
@@ -175,6 +178,7 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         routeSystemSounds: Bool = true
     ) {
         self.mode = mode
+        self.activeDisplaySide = activeDisplaySide
         self.leftDeviceUID = leftDeviceUID
         self.rightDeviceUID = rightDeviceUID
         self.swapDisplays = swapDisplays
@@ -197,6 +201,7 @@ public struct AudioSettings: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case mode
+        case activeDisplaySide
         case leftDeviceUID
         case rightDeviceUID
         case swapDisplays
@@ -222,6 +227,7 @@ public struct AudioSettings: Codable, Sendable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = AudioSettings()
         self.mode = try container.decodeIfPresent(OperationMode.self, forKey: .mode) ?? defaults.mode
+        self.activeDisplaySide = try container.decodeIfPresent(DisplaySide.self, forKey: .activeDisplaySide) ?? defaults.activeDisplaySide
         self.leftDeviceUID = try container.decodeIfPresent(String.self, forKey: .leftDeviceUID)
         self.rightDeviceUID = try container.decodeIfPresent(String.self, forKey: .rightDeviceUID)
         self.swapDisplays = try container.decodeIfPresent(Bool.self, forKey: .swapDisplays) ?? defaults.swapDisplays

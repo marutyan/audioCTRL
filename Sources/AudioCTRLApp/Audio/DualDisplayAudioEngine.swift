@@ -52,9 +52,9 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
     private struct EngineState {
         var isRunning = false
-        var leftDevice: AudioOutputDevice?
-        var rightDevice: AudioOutputDevice?
-        var outputAggregateID: AudioDeviceID = kAudioObjectUnknown
+        var outputDevice: AudioOutputDevice?
+        var outputSide: DisplaySide = .left
+        var outputDeviceID: AudioDeviceID = kAudioObjectUnknown
         var outputIOProcID: AudioDeviceIOProcID?
         var renderContext: RenderEngineContext?
         var appTaps: [String: TapHandle] = [:]
@@ -82,19 +82,21 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         stop()
     }
 
-    /// 左右ディスプレイ用デバイスから 4ch Private Aggregate Device を生成してオーディオ処理を開始する。
-    public func start(leftDevice: AudioOutputDevice, rightDevice: AudioOutputDevice) throws {
-        guard leftDevice.id != rightDevice.id else {
-            throw DualDisplayAudioEngineError.invalidDevices
-        }
-
+    /// 指定された単一ディスプレイデバイスに対して Process Tap ミキシング出力を開始する。
+    /// 切替時にDisplayPort Audioのタイムライン詰まり(`'stop'`)が発生した場合はサンプルレートトグルで自動復旧を試みる。
+    public func start(outputDevice: AudioOutputDevice, side: DisplaySide) throws {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
 
-        let alreadySameRunning = stateLock.withLock { state in
-            state.isRunning
-                && state.leftDevice?.uid == leftDevice.uid
-                && state.rightDevice?.uid == rightDevice.uid
+        let alreadySameRunning = stateLock.withLock { state -> Bool in
+            guard state.isRunning,
+                  state.outputDevice?.id == outputDevice.id,
+                  state.outputDevice?.uid == outputDevice.uid else {
+                return false
+            }
+            state.outputSide = side
+            state.renderContext?.outputSideRaw.store(side == .left ? 0 : 1, ordering: .relaxed)
+            return true
         }
         if alreadySameRunning {
             return
@@ -102,13 +104,8 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
         stopLocked()
 
-        let outputAggregateID = try Self.createOutputAggregateDevice(
-            leftDevice: leftDevice,
-            rightDevice: rightDevice
-        )
-
-        let outputSampleRate = Self.readNominalSampleRate(deviceID: outputAggregateID)
-            ?? leftDevice.sampleRate
+        let outputSampleRate = Self.readNominalSampleRate(deviceID: outputDevice.id)
+            ?? outputDevice.sampleRate
 
         let renderContext = RenderEngineContext(
             maxSlots: Self.maxSlots,
@@ -116,24 +113,27 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             outputSampleRate: outputSampleRate,
             meterPair: meterPair
         )
+        renderContext.outputSideRaw.store(side == .left ? 0 : 1, ordering: .relaxed)
 
         let clientData = Unmanaged.passUnretained(renderContext).toOpaque()
         var outputIOProcID: AudioDeviceIOProcID?
         let createIOStatus = AudioDeviceCreateIOProcID(
-            outputAggregateID,
+            outputDevice.id,
             outputRenderIOProc,
             clientData,
             &outputIOProcID
         )
         guard createIOStatus == noErr, let outputIOProcID else {
-            AudioHardwareDestroyAggregateDevice(outputAggregateID)
             throw DualDisplayAudioEngineError.ioProcCreationFailed(createIOStatus)
         }
 
-        let startStatus = AudioDeviceStart(outputAggregateID, outputIOProcID)
+        var startStatus = AudioDeviceStart(outputDevice.id, outputIOProcID)
+        if startStatus != noErr {
+            Self.resetSampleRateTimeline(deviceID: outputDevice.id)
+            startStatus = AudioDeviceStart(outputDevice.id, outputIOProcID)
+        }
         guard startStatus == noErr else {
-            AudioDeviceDestroyIOProcID(outputAggregateID, outputIOProcID)
-            AudioHardwareDestroyAggregateDevice(outputAggregateID)
+            AudioDeviceDestroyIOProcID(outputDevice.id, outputIOProcID)
             throw DualDisplayAudioEngineError.deviceStartFailed(startStatus)
         }
 
@@ -143,9 +143,9 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             [String: ResolvedRouting]
         ) in
             state.isRunning = true
-            state.leftDevice = leftDevice
-            state.rightDevice = rightDevice
-            state.outputAggregateID = outputAggregateID
+            state.outputDevice = outputDevice
+            state.outputSide = side
+            state.outputDeviceID = outputDevice.id
             state.outputIOProcID = outputIOProcID
             state.renderContext = renderContext
             return (state.lastSettings, state.lastSessions, state.lastRoutings)
@@ -200,15 +200,14 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             globalTap: TapHandle?
         ) in
             let result = (
-                state.outputAggregateID,
+                state.outputDeviceID,
                 state.outputIOProcID,
                 Array(state.appTaps.values),
                 state.globalTap
             )
             state.isRunning = false
-            state.leftDevice = nil
-            state.rightDevice = nil
-            state.outputAggregateID = kAudioObjectUnknown
+            state.outputDevice = nil
+            state.outputDeviceID = kAudioObjectUnknown
             state.outputIOProcID = nil
             state.appTaps.removeAll()
             state.globalTap = nil
@@ -223,12 +222,9 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             destroyTapHandle(globalTap)
         }
 
-        if snapshot.outputID != kAudioObjectUnknown {
-            if let procID = snapshot.outputProcID {
-                AudioDeviceStop(snapshot.outputID, procID)
-                AudioDeviceDestroyIOProcID(snapshot.outputID, procID)
-            }
-            AudioHardwareDestroyAggregateDevice(snapshot.outputID)
+        if snapshot.outputID != kAudioObjectUnknown, let procID = snapshot.outputProcID {
+            AudioDeviceStop(snapshot.outputID, procID)
+            AudioDeviceDestroyIOProcID(snapshot.outputID, procID)
         }
 
         stateLock.withLock { $0.renderContext = nil }
@@ -361,39 +357,36 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         }
     }
 
-    // MARK: - CoreAudio Aggregate Device / Process Tap 生成・破棄
+    // MARK: - CoreAudio SampleRate リセット & Process Tap 生成・破棄
 
-    private static func createOutputAggregateDevice(
-        leftDevice: AudioOutputDevice,
-        rightDevice: AudioOutputDevice
-    ) throws -> AudioDeviceID {
-        let subDevices: [[String: Any]] = [
-            [
-                kAudioSubDeviceUIDKey: leftDevice.uid,
-                kAudioSubDeviceDriftCompensationKey: 0
-            ],
-            [
-                kAudioSubDeviceUIDKey: rightDevice.uid,
-                kAudioSubDeviceDriftCompensationKey: 1
-            ]
-        ]
-
-        let description: [String: Any] = [
-            kAudioAggregateDeviceUIDKey: "com.audioctrl.aggregate.output.\(UUID().uuidString)",
-            kAudioAggregateDeviceNameKey: "AudioCTRL Dual Display Output",
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceMainSubDeviceKey: leftDevice.uid,
-            kAudioAggregateDeviceClockDeviceKey: leftDevice.uid,
-            kAudioAggregateDeviceSubDeviceListKey: subDevices
-        ]
-
-        var aggregateID: AudioDeviceID = kAudioObjectUnknown
-        let status = AudioHardwareCreateAggregateDevice(description as CFDictionary, &aggregateID)
-        guard status == noErr, aggregateID != kAudioObjectUnknown else {
-            throw DualDisplayAudioEngineError.aggregateDeviceCreationFailed(status)
-        }
-        return aggregateID
+    private static func resetSampleRateTimeline(deviceID: AudioDeviceID) {
+        let originalRate = readNominalSampleRate(deviceID: deviceID) ?? 48_000.0
+        let alternateRate: Double = (originalRate == 44_100.0) ? 48_000.0 : 44_100.0
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var temp = alternateRate
+        _ = AudioObjectSetPropertyData(
+            deviceID,
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<Double>.size),
+            &temp
+        )
+        Thread.sleep(forTimeInterval: 0.25)
+        var restore = originalRate
+        _ = AudioObjectSetPropertyData(
+            deviceID,
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<Double>.size),
+            &restore
+        )
+        Thread.sleep(forTimeInterval: 0.25)
     }
 
     private func createAppTapHandle(
@@ -749,8 +742,10 @@ private final class RenderEngineContext: @unchecked Sendable {
     let leftDelayMsBits = Atomic<UInt64>(Double(0.0).bitPattern)
     let rightDelayMsBits = Atomic<UInt64>(Double(0.0).bitPattern)
     let swapDisplays = Atomic<Bool>(false)
+    let outputSideRaw = Atomic<UInt32>(0)
 
     let meterPair: AtomicMeterPair
+    var smoothedScale: Float = 0.7
 
     // 出力 IOProc スレッド専用の事前確保済みスクラッチバッファとディレイライン。
     let readScratch: UnsafeMutablePointer<Float>
@@ -970,53 +965,46 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
                     let routed = AudioDSP.routeAndMix(
                         left: inL,
                         right: inR,
-                        routing: routing,
-                        stereoWidth: stereoWidth,
+                        routing: .leftOnly,
+                        stereoWidth: 1.0,
                         balance: balance
                     )
                     context.mixCh0[i] += routed.ch0
                     context.mixCh1[i] += routed.ch1
-                    context.mixCh2[i] += routed.ch2
-                    context.mixCh3[i] += routed.ch3
                 }
 
                 slot.resamplePhase = endPhase - Double(framesToConsume)
             }
         }
 
-        // マスター/左右ゲイン、ディレイライン、ソフトリミッターを適用して 4ch 出力へ書き込む。
-        let leftScale = masterGain * leftDisplayGain
-        let rightScale = masterGain * rightDisplayGain
+        // 現在の出力側に応じたゲイン（1-pole スムージング付き）とソフトリミッターを適用して 2ch 出力へ書き込む。
+        let isRightSide = context.outputSideRaw.load(ordering: .relaxed) != 0
+        let targetScale = masterGain * (isRightSide ? rightDisplayGain : leftDisplayGain)
+        var currentScale = context.smoothedScale
 
         for i in 0..<chunkFrames {
+            currentScale += (targetScale - currentScale) * 0.005
             let outFrame = offset + i
-            let raw0 = context.mixCh0[i] * leftScale
-            let raw1 = context.mixCh1[i] * leftScale
-            let raw2 = context.mixCh2[i] * rightScale
-            let raw3 = context.mixCh3[i] * rightScale
+            let rawL = context.mixCh0[i] * currentScale
+            let rawR = context.mixCh1[i] * currentScale
 
-            let lim0 = AudioDSP.softLimit(context.delayCh0.process(raw0))
-            let lim1 = AudioDSP.softLimit(context.delayCh1.process(raw1))
-            let lim2 = AudioDSP.softLimit(context.delayCh2.process(raw2))
-            let lim3 = AudioDSP.softLimit(context.delayCh3.process(raw3))
+            let outL = AudioDSP.softLimit(rawL)
+            let outR = AudioDSP.softLimit(rawR)
 
-            let outCh0 = swap ? lim2 : lim0
-            let outCh1 = swap ? lim3 : lim1
-            let outCh2 = swap ? lim0 : lim2
-            let outCh3 = swap ? lim1 : lim3
+            if isRightSide {
+                peakRight = max(peakRight, abs(outL), abs(outR))
+            } else {
+                peakLeft = max(peakLeft, abs(outL), abs(outR))
+            }
 
-            peakLeft = max(peakLeft, abs(outCh0), abs(outCh1))
-            peakRight = max(peakRight, abs(outCh2), abs(outCh3))
-
-            writeQuadFrame(
+            writeStereoFrame(
                 buffers: buffers,
                 frameIndex: outFrame,
-                ch0: outCh0,
-                ch1: outCh1,
-                ch2: outCh2,
-                ch3: outCh3
+                left: outL,
+                right: outR
             )
         }
+        context.smoothedScale = currentScale
 
         offset += chunkFrames
     }
@@ -1025,47 +1013,27 @@ private let outputRenderIOProc: AudioDeviceIOProc = {
     return noErr
 }
 
-/// `AudioBufferList` のバッファレイアウト（4ch interleaved / 2x2ch / 4x1ch）に応じて 4ch サンプルを書き込む。
+/// `AudioBufferList` のバッファレイアウト（2ch interleaved / 2x1ch non-interleaved）に応じて 2ch サンプルを書き込む。
 @inline(__always)
-private func writeQuadFrame(
+private func writeStereoFrame(
     buffers: UnsafeMutableAudioBufferListPointer,
     frameIndex: Int,
-    ch0: Float,
-    ch1: Float,
-    ch2: Float,
-    ch3: Float
+    left: Float,
+    right: Float
 ) {
     if buffers.count == 1 {
         guard let raw = buffers[0].mData else { return }
         let ptr = raw.assumingMemoryBound(to: Float.self)
         let channels = Int(buffers[0].mNumberChannels)
         let base = frameIndex * channels
-        if channels >= 4 {
-            ptr[base] = ch0
-            ptr[base + 1] = ch1
-            ptr[base + 2] = ch2
-            ptr[base + 3] = ch3
-        } else if channels >= 2 {
-            ptr[base] = ch0
-            ptr[base + 1] = ch1
+        if channels >= 2 {
+            ptr[base] = left
+            ptr[base + 1] = right
+        } else if channels == 1 {
+            ptr[base] = (left + right) * 0.5
         }
-    } else if buffers.count == 2 {
-        if let raw0 = buffers[0].mData, Int(buffers[0].mNumberChannels) >= 2 {
-            let ptr0 = raw0.assumingMemoryBound(to: Float.self)
-            let base = frameIndex * Int(buffers[0].mNumberChannels)
-            ptr0[base] = ch0
-            ptr0[base + 1] = ch1
-        }
-        if let raw1 = buffers[1].mData, Int(buffers[1].mNumberChannels) >= 2 {
-            let ptr1 = raw1.assumingMemoryBound(to: Float.self)
-            let base = frameIndex * Int(buffers[1].mNumberChannels)
-            ptr1[base] = ch2
-            ptr1[base + 1] = ch3
-        }
-    } else if buffers.count >= 4 {
-        if let p0 = buffers[0].mData { p0.assumingMemoryBound(to: Float.self)[frameIndex] = ch0 }
-        if let p1 = buffers[1].mData { p1.assumingMemoryBound(to: Float.self)[frameIndex] = ch1 }
-        if let p2 = buffers[2].mData { p2.assumingMemoryBound(to: Float.self)[frameIndex] = ch2 }
-        if let p3 = buffers[3].mData { p3.assumingMemoryBound(to: Float.self)[frameIndex] = ch3 }
+    } else if buffers.count >= 2 {
+        if let p0 = buffers[0].mData { p0.assumingMemoryBound(to: Float.self)[frameIndex] = left }
+        if let p1 = buffers[1].mData { p1.assumingMemoryBound(to: Float.self)[frameIndex] = right }
     }
 }

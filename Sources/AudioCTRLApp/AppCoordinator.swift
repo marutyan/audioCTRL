@@ -201,6 +201,11 @@ public final class AppCoordinator {
             PermissionsManager.openAccessibilitySettings()
         }
 
+        viewModel.onSelectActiveSide = { [weak self] _ in
+            self?.failedPairKey = nil
+            self?.evaluateEngineAndRouting()
+        }
+
         viewModel.onOpenAccessibilitySettings = {
             if !PermissionsManager.isAccessibilityTrusted() {
                 PermissionsManager.requestAccessibilityPermission()
@@ -279,9 +284,14 @@ public final class AppCoordinator {
     }
 
     private func handleSnapshotChanged(_ snapshot: WindowTrackingSnapshot) {
+        let previousTarget = currentSnapshot.volumeTarget
         currentSnapshot = snapshot
         viewModel.activeVolumeTarget = snapshot.volumeTarget
-        syncEngineAndViewModelApps()
+        if viewModel.settings.mode == .windowFollow && snapshot.volumeTarget != previousTarget {
+            evaluateEngineAndRouting()
+        } else {
+            syncEngineAndViewModelApps()
+        }
     }
 
     private func handleNowPlayingChanged(_ info: NowPlayingInfo?) {
@@ -296,86 +306,115 @@ public final class AppCoordinator {
             rightUID: settings.rightDeviceUID
         )
 
-        guard pair.isReady, let left = pair.left, let right = pair.right else {
+        // 選択中の側（Manual は activeDisplaySide、Follow はウィンドウ位置）に対応する出力デバイスを決定する
+        let desiredSide: DisplaySide = switch settings.mode {
+        case .stereo:
+            settings.activeDisplaySide
+        case .windowFollow:
+            switch currentSnapshot.volumeTarget {
+            case .leftDisplay: .left
+            case .rightDisplay: .right
+            case .master: viewModel.activeOutputSide
+            }
+        }
+
+        let selectedTarget: (side: DisplaySide, device: AudioOutputDevice)? = {
+            if desiredSide == .left, let left = pair.left {
+                return (.left, left)
+            }
+            if desiredSide == .right, let right = pair.right {
+                return (.right, right)
+            }
+            if let left = pair.left {
+                return (.left, left)
+            }
+            if let right = pair.right {
+                return (.right, right)
+            }
+            return nil
+        }()
+
+        guard let target = selectedTarget else {
             stopEngineAsync()
-            syncSystemAndDefaultOutputDevices(preferredDeviceID: pair.left?.id ?? pair.right?.id)
+            syncSystemAndDefaultOutputDevices(preferredDeviceID: nil)
             viewModel.isBypassed = true
-            if settings.leftDeviceUID == nil || settings.rightDeviceUID == nil {
-                viewModel.bypassReason = "Assign Left and Right display outputs in Settings."
-            } else if settings.leftDeviceUID == settings.rightDeviceUID {
-                viewModel.bypassReason = "Select two different output devices for Left and Right."
+            if settings.leftDeviceUID == nil && settings.rightDeviceUID == nil {
+                viewModel.bypassReason = "Assign Left or Right display output in Settings."
             } else {
-                viewModel.bypassReason = "Waiting for both assigned displays to connect."
+                viewModel.bypassReason = "Waiting for assigned display to connect."
             }
             mediaKeyInterceptor.isBypassed = true
             syncEngineAndViewModelApps()
             return
         }
 
-        let targetPairKey = "\(left.uid)|\(right.uid)|\(left.id)|\(right.id)"
+        viewModel.activeOutputSide = target.side
+        let targetKey = "\(target.side.rawValue)|\(target.device.uid)|\(target.device.id)"
 
-        // 既に同じペアで起動済みならシステム効果音設定のみ同期する
-        if activePairKey == targetPairKey && audioEngine.isRunning {
+        // 既に同じデバイスで起動済みなら出力側とシステム効果音設定のみ同期する
+        if activePairKey == targetKey && audioEngine.isRunning {
             viewModel.isBypassed = false
             viewModel.bypassReason = nil
             mediaKeyInterceptor.isBypassed = false
-            syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
+            syncSystemAndDefaultOutputDevices(preferredDeviceID: target.device.id)
             syncEngineAndViewModelApps()
             return
         }
 
-        // 同じペアで既に失敗済みの場合は無限リトライせずバイパス表示を維持する
-        if failedPairKey == targetPairKey {
+        // 同じデバイスで既に失敗済みの場合は無限リトライせずバイパス表示を維持する
+        if failedPairKey == targetKey {
             viewModel.isBypassed = true
             viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Refresh."
             mediaKeyInterceptor.isBypassed = true
-            syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
+            syncSystemAndDefaultOutputDevices(preferredDeviceID: target.device.id)
             syncEngineAndViewModelApps()
             return
         }
 
-        // 既に同じペアを起動中なら完了を待つ
-        if startingPairKey == targetPairKey {
-            syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
+        // 既に同じデバイスを起動中なら完了を待つ
+        if startingPairKey == targetKey {
+            syncSystemAndDefaultOutputDevices(preferredDeviceID: target.device.id)
             syncEngineAndViewModelApps()
             return
         }
 
-        // ペアが変わった場合は一旦停止して新しいペアをバックグラウンドで起動する
-        startingPairKey = targetPairKey
+        // 出力先デバイスが変わった場合はバックグラウンドキューで旧側停止→新側起動（＋必要時サンプルレート復旧）を実行する
+        startingPairKey = targetKey
         activePairKey = nil
         viewModel.isBypassed = true
-        viewModel.bypassReason = "Connecting displays..."
+        viewModel.bypassReason = "Switching to \(target.side == .left ? "Left" : "Right") display..."
         mediaKeyInterceptor.isBypassed = true
-        syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
+        syncSystemAndDefaultOutputDevices(preferredDeviceID: target.device.id)
 
         let engine = audioEngine
+        let targetDevice = target.device
+        let targetSide = target.side
         engineQueue.async { [weak self] in
             engine.stop()
             do {
-                try engine.start(leftDevice: left, rightDevice: right)
+                try engine.start(outputDevice: targetDevice, side: targetSide)
                 Task { @MainActor [weak self] in
-                    guard let self, self.startingPairKey == targetPairKey else {
+                    guard let self, self.startingPairKey == targetKey else {
                         engine.stop()
                         return
                     }
                     self.startingPairKey = nil
-                    self.activePairKey = targetPairKey
+                    self.activePairKey = targetKey
                     self.failedPairKey = nil
                     self.viewModel.isBypassed = false
                     self.viewModel.bypassReason = nil
                     self.mediaKeyInterceptor.isBypassed = false
-                    self.syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
+                    self.syncSystemAndDefaultOutputDevices(preferredDeviceID: targetDevice.id)
                     self.syncEngineAndViewModelApps()
                 }
             } catch {
                 engine.stop()
                 Task { @MainActor [weak self] in
-                    guard let self, self.startingPairKey == targetPairKey else { return }
+                    guard let self, self.startingPairKey == targetKey else { return }
                     self.startingPairKey = nil
                     self.activePairKey = nil
-                    self.failedPairKey = targetPairKey
-                    self.syncSystemAndDefaultOutputDevices(preferredDeviceID: left.id)
+                    self.failedPairKey = targetKey
+                    self.syncSystemAndDefaultOutputDevices(preferredDeviceID: targetDevice.id)
                     self.viewModel.isBypassed = true
                     self.viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Refresh."
                     self.mediaKeyInterceptor.isBypassed = true
@@ -533,55 +572,23 @@ public final class AppCoordinator {
 
     private func handleMediaKey(_ action: MediaKeyAction) {
         var next = viewModel.settings
-        let target = currentSnapshot.volumeTarget
+        let hudTarget: VolumeTarget = viewModel.activeOutputSide == .left ? .leftDisplay : .rightDisplay
 
-        let displayedVolume: Double
-        let displayedMuted: Bool
-
-        switch target {
-        case .master:
-            switch action {
-            case .volumeUp:
-                next.masterVolume = min(1.0, next.masterVolume + Self.volumeStep)
-                next.masterMuted = false
-            case .volumeDown:
-                next.masterVolume = max(0.0, next.masterVolume - Self.volumeStep)
-            case .muteToggle:
-                next.masterMuted.toggle()
-            }
-            displayedVolume = next.masterVolume
-            displayedMuted = next.masterMuted
-
-        case .leftDisplay:
-            switch action {
-            case .volumeUp:
-                next.leftVolume = min(1.0, next.leftVolume + Self.volumeStep)
-                next.leftMuted = false
-            case .volumeDown:
-                next.leftVolume = max(0.0, next.leftVolume - Self.volumeStep)
-            case .muteToggle:
-                next.leftMuted.toggle()
-            }
-            displayedVolume = next.leftVolume
-            displayedMuted = next.leftMuted
-
-        case .rightDisplay:
-            switch action {
-            case .volumeUp:
-                next.rightVolume = min(1.0, next.rightVolume + Self.volumeStep)
-                next.rightMuted = false
-            case .volumeDown:
-                next.rightVolume = max(0.0, next.rightVolume - Self.volumeStep)
-            case .muteToggle:
-                next.rightMuted.toggle()
-            }
-            displayedVolume = next.rightVolume
-            displayedMuted = next.rightMuted
+        switch action {
+        case .volumeUp(let fine):
+            let step = fine ? (Self.volumeStep / 4.0) : Self.volumeStep
+            next.masterVolume = min(1.0, next.masterVolume + step)
+            next.masterMuted = false
+        case .volumeDown(let fine):
+            let step = fine ? (Self.volumeStep / 4.0) : Self.volumeStep
+            next.masterVolume = max(0.0, next.masterVolume - step)
+        case .muteToggle:
+            next.masterMuted.toggle()
         }
 
         viewModel.settings = next
         handleSettingsChanged(next)
-        hudController.show(target: target, volume: displayedVolume, isMuted: displayedMuted)
+        hudController.show(target: hudTarget, volume: next.masterVolume, isMuted: next.masterMuted)
     }
 
     private func playTestTone(for side: DisplaySide) {

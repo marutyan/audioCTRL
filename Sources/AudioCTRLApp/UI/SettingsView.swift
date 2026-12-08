@@ -307,18 +307,7 @@ public struct SettingsView: View {
                 .font(.system(size: 11.5, weight: .semibold))
 
             tuningSliderRow(
-                title: "Stereo Width",
-                valueText: "\(Int((viewModel.settings.stereoWidth * 100.0).rounded()))%",
-                value: Binding(
-                    get: { viewModel.settings.stereoWidth },
-                    set: { viewModel.setStereoWidth($0) }
-                ),
-                range: 0...1,
-                step: 0.05
-            )
-
-            tuningSliderRow(
-                title: "Balance",
+                title: "Balance (L / R inside monitor)",
                 valueText: balanceText(viewModel.settings.balance),
                 value: Binding(
                     get: { viewModel.settings.balance },
@@ -326,28 +315,6 @@ public struct SettingsView: View {
                 ),
                 range: -1...1,
                 step: 0.05
-            )
-
-            tuningSliderRow(
-                title: "Left Delay",
-                valueText: String(format: "%.1f ms", viewModel.settings.leftDelayMs),
-                value: Binding(
-                    get: { viewModel.settings.leftDelayMs },
-                    set: { viewModel.setDelayMs($0, for: .left) }
-                ),
-                range: 0...50,
-                step: 0.5
-            )
-
-            tuningSliderRow(
-                title: "Right Delay",
-                valueText: String(format: "%.1f ms", viewModel.settings.rightDelayMs),
-                value: Binding(
-                    get: { viewModel.settings.rightDelayMs },
-                    set: { viewModel.setDelayMs($0, for: .right) }
-                ),
-                range: 0...50,
-                step: 0.5
             )
         }
         .padding(10)
