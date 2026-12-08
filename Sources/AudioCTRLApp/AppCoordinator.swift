@@ -198,6 +198,7 @@ public final class AppCoordinator {
 
         viewModel.onRequestAccessibilityPermission = {
             PermissionsManager.requestAccessibilityPermission()
+            PermissionsManager.openAccessibilitySettings()
         }
 
         viewModel.onOpenAccessibilitySettings = {
