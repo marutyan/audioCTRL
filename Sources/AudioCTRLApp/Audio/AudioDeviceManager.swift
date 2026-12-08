@@ -113,7 +113,9 @@ public final class AudioDeviceManager: @unchecked Sendable {
         )
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             guard let self else { return }
+            let previous = self.stateLock.withLock { $0.devices }
             let updated = self.refreshDevices()
+            guard updated != previous else { return }
             let callback = self.stateLock.withLock { $0.onDevicesChanged }
             callback?(updated)
         }
@@ -318,6 +320,7 @@ public final class AudioDeviceManager: @unchecked Sendable {
                 objectID: deviceID,
                 selector: kAudioDevicePropertyTransportType
             ) ?? 0
+            if transportType == kAudioDeviceTransportTypeAggregate { continue }
             let sampleRate = readNominalSampleRate(deviceID: deviceID) ?? 48_000.0
 
             result.append(

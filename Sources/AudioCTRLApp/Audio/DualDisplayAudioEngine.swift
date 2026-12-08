@@ -382,7 +382,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             kAudioAggregateDeviceUIDKey: "com.audioctrl.aggregate.output.\(UUID().uuidString)",
             kAudioAggregateDeviceNameKey: "AudioCTRL Dual Display Output",
             kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceMainSubDeviceKey: leftDevice.uid,
             kAudioAggregateDeviceClockDeviceKey: leftDevice.uid,
             kAudioAggregateDeviceSubDeviceListKey: subDevices
