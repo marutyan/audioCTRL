@@ -98,6 +98,7 @@ final class AudioCTRLAppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPanel() {
         guard let panel else { return }
+        coordinator?.refreshActiveApps()
         positionPanelWithinScreen()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)

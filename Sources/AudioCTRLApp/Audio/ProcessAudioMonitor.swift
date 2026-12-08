@@ -16,6 +16,8 @@ public struct AudioAppSession: Identifiable, @unchecked Sendable, Equatable {
     public let parentPID: Int32
     /// このアプリに紐づく CoreAudio プロセスオブジェクト ID 一覧。
     public let processObjectIDs: [AudioObjectID]
+    /// 現在実際に音声を出力中（`kAudioProcessPropertyIsRunningOutput != 0`）かどうか。
+    public let isPlaying: Bool
     /// アプリケーションアイコン。
     public let icon: NSImage?
 
@@ -26,6 +28,7 @@ public struct AudioAppSession: Identifiable, @unchecked Sendable, Equatable {
         bundleID: String?,
         parentPID: Int32,
         processObjectIDs: [AudioObjectID],
+        isPlaying: Bool = true,
         icon: NSImage?
     ) {
         self.id = id
@@ -33,6 +36,7 @@ public struct AudioAppSession: Identifiable, @unchecked Sendable, Equatable {
         self.bundleID = bundleID
         self.parentPID = parentPID
         self.processObjectIDs = processObjectIDs
+        self.isPlaying = isPlaying
         self.icon = icon
     }
 
@@ -42,6 +46,7 @@ public struct AudioAppSession: Identifiable, @unchecked Sendable, Equatable {
             && lhs.bundleID == rhs.bundleID
             && lhs.parentPID == rhs.parentPID
             && lhs.processObjectIDs == rhs.processObjectIDs
+            && lhs.isPlaying == rhs.isPlaying
     }
 }
 
@@ -55,9 +60,15 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
         var sessions: [AudioAppSession] = []
         var isMonitoring = false
         var processListListener: ListenerBlockBox?
+        var runningOutputListeners: [AudioObjectID: ListenerBlockBox] = [:]
         var runningListeners: [AudioObjectID: ListenerBlockBox] = [:]
         var onSessionsChanged: (@Sendable ([AudioAppSession]) -> Void)?
     }
+
+    private static let excludedBundleIDs: Set<String> = [
+        "com.apple.audio.AudioMIDISetup",
+        "com.apple.systempreferences",
+    ]
 
     private let stateLock = OSAllocatedUnfairLock(initialState: State())
     private let listenerQueue = DispatchQueue(label: "com.audioctrl.process-monitor", qos: .userInitiated)
@@ -112,22 +123,27 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
             stateLock.withLock { $0.isMonitoring = false }
         }
 
-        handleProcessListChanged()
+        listenerQueue.async { [weak self] in
+            self?.handleProcessListChanged()
+        }
     }
 
     /// すべての CoreAudio プロセス監視リスナーを解除する。
     public func stopMonitoring() {
-        let (listBox, runningBoxes) = stateLock.withLock { state -> (
+        let (listBox, runningOutBoxes, runningBoxes) = stateLock.withLock { state -> (
             ListenerBlockBox?,
+            [AudioObjectID: ListenerBlockBox],
             [AudioObjectID: ListenerBlockBox]
         ) in
-            guard state.isMonitoring else { return (nil, [:]) }
+            guard state.isMonitoring else { return (nil, [:], [:]) }
             state.isMonitoring = false
             let list = state.processListListener
+            let runningOut = state.runningOutputListeners
             let running = state.runningListeners
             state.processListListener = nil
+            state.runningOutputListeners.removeAll()
             state.runningListeners.removeAll()
-            return (list, running)
+            return (list, runningOut, running)
         }
 
         if let listBox {
@@ -144,8 +160,17 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
             )
         }
 
-        var runningAddress = AudioObjectPropertyAddress(
+        var runningOutAddress = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyIsRunningOutput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        for (objectID, box) in runningOutBoxes {
+            AudioObjectRemovePropertyListenerBlock(objectID, &runningOutAddress, listenerQueue, box.block)
+        }
+
+        var runningAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunning,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -201,45 +226,77 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
         guard isMonitoring else { return }
 
         let currentSet = Set(currentObjectIDs)
-        let existingListeners = stateLock.withLock { $0.runningListeners }
+        let (existingOutListeners, existingRunListeners) = stateLock.withLock {
+            ($0.runningOutputListeners, $0.runningListeners)
+        }
 
-        var address = AudioObjectPropertyAddress(
+        var outAddress = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyIsRunningOutput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var runAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunning,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
 
         // 消滅したプロセスオブジェクトのリスナーを解除する。
-        var removedIDs: [AudioObjectID] = []
-        for (objectID, box) in existingListeners where !currentSet.contains(objectID) {
-            AudioObjectRemovePropertyListenerBlock(objectID, &address, listenerQueue, box.block)
-            removedIDs.append(objectID)
+        var removedOutIDs: [AudioObjectID] = []
+        for (objectID, box) in existingOutListeners where !currentSet.contains(objectID) {
+            AudioObjectRemovePropertyListenerBlock(objectID, &outAddress, listenerQueue, box.block)
+            removedOutIDs.append(objectID)
         }
-        if !removedIDs.isEmpty {
-            let idsToRemove = removedIDs
+        var removedRunIDs: [AudioObjectID] = []
+        for (objectID, box) in existingRunListeners where !currentSet.contains(objectID) {
+            AudioObjectRemovePropertyListenerBlock(objectID, &runAddress, listenerQueue, box.block)
+            removedRunIDs.append(objectID)
+        }
+        if !removedOutIDs.isEmpty || !removedRunIDs.isEmpty {
+            let outToRemove = removedOutIDs
+            let runToRemove = removedRunIDs
             stateLock.withLock { state in
-                for id in idsToRemove {
-                    state.runningListeners.removeValue(forKey: id)
-                }
+                for id in outToRemove { state.runningOutputListeners.removeValue(forKey: id) }
+                for id in runToRemove { state.runningListeners.removeValue(forKey: id) }
             }
         }
 
         // 新規プロセスオブジェクトへリスナーを登録する。
-        var addedListeners: [AudioObjectID: ListenerBlockBox] = [:]
-        for objectID in currentObjectIDs where existingListeners[objectID] == nil {
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.handleRunningOutputChanged()
+        var addedOutListeners: [AudioObjectID: ListenerBlockBox] = [:]
+        var addedRunListeners: [AudioObjectID: ListenerBlockBox] = [:]
+        for objectID in currentObjectIDs {
+            if existingOutListeners[objectID] == nil {
+                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                    self?.handleRunningOutputChanged()
+                }
+                if AudioObjectAddPropertyListenerBlock(objectID, &outAddress, listenerQueue, block) == noErr {
+                    addedOutListeners[objectID] = ListenerBlockBox(block: block)
+                }
             }
-            if AudioObjectAddPropertyListenerBlock(objectID, &address, listenerQueue, block) == noErr {
-                addedListeners[objectID] = ListenerBlockBox(block: block)
+            if existingRunListeners[objectID] == nil {
+                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                    self?.handleRunningOutputChanged()
+                }
+                if AudioObjectAddPropertyListenerBlock(objectID, &runAddress, listenerQueue, block) == noErr {
+                    addedRunListeners[objectID] = ListenerBlockBox(block: block)
+                }
             }
         }
-        if !addedListeners.isEmpty {
-            let listenersToAdd = addedListeners
-            stateLock.withLock { state in
-                guard state.isMonitoring else { return }
-                for (id, box) in listenersToAdd {
-                    state.runningListeners[id] = box
+        if !addedOutListeners.isEmpty || !addedRunListeners.isEmpty {
+            let outToAdd = addedOutListeners
+            let runToAdd = addedRunListeners
+            let stillMonitoring = stateLock.withLock { state -> Bool in
+                guard state.isMonitoring else { return false }
+                for (id, box) in outToAdd { state.runningOutputListeners[id] = box }
+                for (id, box) in runToAdd { state.runningListeners[id] = box }
+                return true
+            }
+            if !stillMonitoring {
+                for (objectID, box) in outToAdd {
+                    AudioObjectRemovePropertyListenerBlock(objectID, &outAddress, listenerQueue, box.block)
+                }
+                for (objectID, box) in runToAdd {
+                    AudioObjectRemovePropertyListenerBlock(objectID, &runAddress, listenerQueue, box.block)
                 }
             }
         }
@@ -255,12 +312,13 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
             let parentPID: Int32
             let icon: NSImage?
             var processObjectIDs: [AudioObjectID]
+            var isPlaying: Bool
         }
 
         var grouped: [String: Builder] = [:]
 
         for objectID in objectIDs {
-            guard Self.isRunningOutput(objectID: objectID) else { continue }
+            let runningOutput = Self.isRunningOutput(objectID: objectID)
             guard let pid = Self.readProcessPID(objectID: objectID),
                   pid > 0,
                   pid != selfPID else {
@@ -269,6 +327,16 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
 
             let processBundleID = Self.readProcessBundleID(objectID: objectID)
             let parentApp = Self.resolveParentGUIApplication(startingFrom: pid)
+
+            // 出力中プロセスは常に含め、非出力中は通常 GUI アプリに名寄せできるもののみ表示対象にする。
+            if !runningOutput {
+                guard let parentApp,
+                      parentApp.processIdentifier != selfPID,
+                      let bundle = parentApp.bundleIdentifier ?? processBundleID,
+                      !Self.excludedBundleIDs.contains(bundle) else {
+                    continue
+                }
+            }
 
             let resolvedPID: Int32
             let resolvedBundleID: String?
@@ -298,8 +366,9 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
             if var existing = grouped[sessionID] {
                 if !existing.processObjectIDs.contains(objectID) {
                     existing.processObjectIDs.append(objectID)
-                    grouped[sessionID] = existing
                 }
+                existing.isPlaying = existing.isPlaying || runningOutput
+                grouped[sessionID] = existing
             } else {
                 grouped[sessionID] = Builder(
                     id: sessionID,
@@ -307,7 +376,8 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
                     bundleID: resolvedBundleID,
                     parentPID: resolvedPID,
                     icon: resolvedIcon,
-                    processObjectIDs: [objectID]
+                    processObjectIDs: [objectID],
+                    isPlaying: runningOutput
                 )
             }
         }
@@ -320,10 +390,16 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
                     bundleID: builder.bundleID,
                     parentPID: builder.parentPID,
                     processObjectIDs: builder.processObjectIDs.sorted(),
+                    isPlaying: builder.isPlaying,
                     icon: builder.icon
                 )
             }
-            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+            .sorted { lhs, rhs in
+                if lhs.isPlaying != rhs.isPlaying {
+                    return lhs.isPlaying && !rhs.isPlaying
+                }
+                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+            }
     }
 
     /// `proc_pidinfo(..., PROC_PIDTBSDINFO, ...)` で親プロセスを辿り、`.regular` な GUI アプリへ名寄せする。

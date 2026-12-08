@@ -281,6 +281,7 @@ public struct MenuBarPopoverView: View {
                     ),
                     in: 0...1
                 )
+                .tint(Color(red: 0.0, green: 0.48, blue: 1.0))
 
                 Text(percentageText(viewModel.settings.masterMuted ? 0 : viewModel.settings.masterVolume))
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -442,6 +443,7 @@ private struct DisplaySpeakerCard: View {
 
             HStack(spacing: 6) {
                 Slider(value: $volume, in: 0...1)
+                    .tint(Color(red: 0.0, green: 0.48, blue: 1.0))
 
                 Text(percentageText(isMuted ? 0 : volume))
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
@@ -528,6 +530,21 @@ private struct ActiveAppRow: View {
                 }
 
                 Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(app.isPlaying ? Color.green : Color.secondary.opacity(0.5))
+                        .frame(width: 6, height: 6)
+                    Text(app.isPlaying ? "Playing" : "Idle")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(app.isPlaying ? Color.primary : Color.secondary)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    (app.isPlaying ? Color.green : Color.secondary).opacity(0.14),
+                    in: Capsule()
+                )
             }
 
             HStack(spacing: 8) {
@@ -544,6 +561,7 @@ private struct ActiveAppRow: View {
                     ),
                     in: 0...1
                 )
+                .tint(Color(red: 0.0, green: 0.48, blue: 1.0))
 
                 Text(percentageText(app.isMuted ? 0 : app.volume))
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
