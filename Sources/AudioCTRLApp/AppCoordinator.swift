@@ -411,13 +411,18 @@ public final class AppCoordinator {
         var hasLeft = false
         var hasRight = false
         for session in currentSessions where session.isPlaying {
-            switch currentSnapshot.appRoutings[session.parentPID] {
-            case .leftOnly:
-                hasLeft = true
-            case .rightOnly:
-                hasRight = true
-            case .stereo, .none:
-                break
+            if let sides = currentSnapshot.appWindowSides[session.parentPID] {
+                if sides.contains(.left) { hasLeft = true }
+                if sides.contains(.right) { hasRight = true }
+            } else {
+                switch currentSnapshot.appRoutings[session.parentPID] {
+                case .leftOnly:
+                    hasLeft = true
+                case .rightOnly:
+                    hasRight = true
+                case .stereo, .none:
+                    break
+                }
             }
             if hasLeft && hasRight {
                 break

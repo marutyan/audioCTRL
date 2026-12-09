@@ -209,4 +209,95 @@ struct WindowRoutingTests {
             ) == .master
         )
     }
+
+    @Test("resolveDisplaySides がマルチウィンドウ時に左右両側を返し、無効ウィンドウを除外すること")
+    func multiWindowDisplaySides() {
+        let bounds = DisplayBounds(left: leftRect, right: rightRect)
+        let leftWin = WindowInfo(
+            ownerPID: 300,
+            bounds: Self.rect(-1500, 100, 1000, 700),
+            isOnScreen: true,
+            layer: 0,
+            isMinimized: false
+        )
+        let rightWin = WindowInfo(
+            ownerPID: 300,
+            bounds: Self.rect(2100, 100, 1000, 700),
+            isOnScreen: true,
+            layer: 0,
+            isMinimized: false
+        )
+        let tinyRightWin = WindowInfo(
+            ownerPID: 300,
+            bounds: Self.rect(2100, 100, 20, 20),
+            isOnScreen: true,
+            layer: 0,
+            isMinimized: false
+        )
+        let minimizedRightWin = WindowInfo(
+            ownerPID: 300,
+            bounds: Self.rect(2100, 100, 800, 600),
+            isOnScreen: true,
+            layer: 0,
+            isMinimized: true
+        )
+        let overlayRightWin = WindowInfo(
+            ownerPID: 300,
+            bounds: Self.rect(2100, 100, 800, 600),
+            isOnScreen: true,
+            layer: 25,
+            isMinimized: false
+        )
+
+        // 左右両方にウィンドウがあれば前面順に関わらず [.left, .right]
+        #expect(
+            WindowRoutingEngine.resolveDisplaySides(
+                windows: [leftWin, rightWin],
+                displayBounds: bounds
+            ) == [.left, .right]
+        )
+        #expect(
+            WindowRoutingEngine.resolveDisplaySides(
+                windows: [rightWin, leftWin],
+                displayBounds: bounds
+            ) == [.left, .right]
+        )
+
+        // 片側だけ＋右側の極小・最小化・layer!=0は無視されること
+        #expect(
+            WindowRoutingEngine.resolveDisplaySides(
+                windows: [leftWin, tinyRightWin, minimizedRightWin, overlayRightWin],
+                displayBounds: bounds
+            ) == [.left]
+        )
+        #expect(
+            WindowRoutingEngine.resolveDisplaySides(
+                windows: [rightWin],
+                displayBounds: bounds
+            ) == [.right]
+        )
+
+        // 手動上書きがウィンドウ配置より優先されること
+        #expect(
+            WindowRoutingEngine.resolveDisplaySides(
+                windows: [leftWin, rightWin],
+                displayBounds: bounds,
+                override: .left
+            ) == [.left]
+        )
+        #expect(
+            WindowRoutingEngine.resolveDisplaySides(
+                windows: [leftWin, rightWin],
+                displayBounds: bounds,
+                override: .right
+            ) == [.right]
+        )
+        #expect(
+            WindowRoutingEngine.resolveDisplaySides(
+                windows: [leftWin],
+                displayBounds: bounds,
+                override: .both
+            ) == [.left, .right]
+        )
+    }
 }

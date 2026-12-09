@@ -12,6 +12,8 @@ public struct WindowTrackingSnapshot: Sendable, Equatable {
     public var frontmostPID: Int32?
     /// アプリケーション PID ごとの解決済み出力ルーティング先。
     public var appRoutings: [Int32: ResolvedRouting]
+    /// アプリケーション PID ごとにウィンドウが存在するディスプレイ側の集合。
+    public var appWindowSides: [Int32: Set<DisplaySide>]
     /// キーボード音量キーの操作対象。
     public var volumeTarget: VolumeTarget
 
@@ -20,11 +22,13 @@ public struct WindowTrackingSnapshot: Sendable, Equatable {
         displayBounds: DisplayBounds? = nil,
         frontmostPID: Int32? = nil,
         appRoutings: [Int32: ResolvedRouting] = [:],
+        appWindowSides: [Int32: Set<DisplaySide>] = [:],
         volumeTarget: VolumeTarget = .master
     ) {
         self.displayBounds = displayBounds
         self.frontmostPID = frontmostPID
         self.appRoutings = appRoutings
+        self.appWindowSides = appWindowSides
         self.volumeTarget = volumeTarget
     }
 }
@@ -178,17 +182,25 @@ public final class WindowDisplayTracker {
 
         var appRoutings: [Int32: ResolvedRouting] = [:]
         appRoutings.reserveCapacity(targetPIDs.count)
+        var appWindowSides: [Int32: Set<DisplaySide>] = [:]
+        appWindowSides.reserveCapacity(targetPIDs.count)
 
         let bundleIDMap = runningBundleIdentifiers(for: targetPIDs)
 
         for pid in targetPIDs {
             if mode == .stereo {
                 appRoutings[pid] = .stereo
+                appWindowSides[pid] = [.left, .right]
                 continue
             }
             let override = bundleIDMap[pid].flatMap { appOverrides[$0] } ?? .auto
             let appWindows = mergedWindowsByPID[pid] ?? []
             appRoutings[pid] = WindowRoutingEngine.resolveRouting(
+                windows: appWindows,
+                displayBounds: displayBounds,
+                override: override
+            )
+            appWindowSides[pid] = WindowRoutingEngine.resolveDisplaySides(
                 windows: appWindows,
                 displayBounds: displayBounds,
                 override: override
@@ -206,6 +218,7 @@ public final class WindowDisplayTracker {
             displayBounds: displayBounds,
             frontmostPID: frontmostPID,
             appRoutings: appRoutings,
+            appWindowSides: appWindowSides,
             volumeTarget: volumeTarget
         )
 

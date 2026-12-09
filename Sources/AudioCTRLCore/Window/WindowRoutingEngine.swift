@@ -60,6 +60,44 @@ public enum WindowRoutingEngine {
         }
     }
 
+    /// 対象アプリが有効なウィンドウを配置している全ディスプレイ側（左・右）の集合を返す。
+    ///
+    /// 複数ディスプレイにウィンドウを持つブラウザ等で、再生していない側をクリックした際の出力切替を抑止するために使う。
+    public static func resolveDisplaySides(
+        windows: [WindowInfo],
+        displayBounds: DisplayBounds?,
+        override: AppRoutingOverride = .auto
+    ) -> Set<DisplaySide> {
+        switch override {
+        case .left:
+            return [.left]
+        case .right:
+            return [.right]
+        case .both:
+            return [.left, .right]
+        case .auto:
+            guard let bounds = displayBounds else {
+                return []
+            }
+            var sides: Set<DisplaySide> = []
+            for window in windows {
+                guard window.layer == 0,
+                      window.isOnScreen,
+                      !window.isMinimized,
+                      window.bounds.size.width >= 50,
+                      window.bounds.size.height >= 50,
+                      let side = displaySide(for: window, in: bounds) else {
+                    continue
+                }
+                sides.insert(side)
+                if sides.count == 2 {
+                    break
+                }
+            }
+            return sides
+        }
+    }
+
     /// 前面順のウィンドウ配列から有効な最前面ウィンドウを探し、その中心点が含まれるディスプレイ側を返す。
     private static func resolveDisplaySide(
         windows: [WindowInfo],
@@ -73,8 +111,13 @@ public enum WindowRoutingEngine {
         }) else {
             return nil
         }
-        let centerX = frontWindow.bounds.origin.x + frontWindow.bounds.size.width * 0.5
-        let centerY = frontWindow.bounds.origin.y + frontWindow.bounds.size.height * 0.5
+        return displaySide(for: frontWindow, in: bounds)
+    }
+
+    /// 1つのウィンドウ中心点が含まれるディスプレイ側を返す。
+    private static func displaySide(for window: WindowInfo, in bounds: DisplayBounds) -> DisplaySide? {
+        let centerX = window.bounds.origin.x + window.bounds.size.width * 0.5
+        let centerY = window.bounds.origin.y + window.bounds.size.height * 0.5
         if rectContains(bounds.left, x: centerX, y: centerY) {
             return .left
         }
