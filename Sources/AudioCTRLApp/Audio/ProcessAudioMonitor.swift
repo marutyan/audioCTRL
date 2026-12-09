@@ -61,12 +61,17 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
         var isMonitoring = false
         var processListListener: ListenerBlockBox?
         var runningOutputListeners: [AudioObjectID: ListenerBlockBox] = [:]
+        var trackedTapExcludedObjectIDs: [AudioObjectID] = []
         var onSessionsChanged: (@Sendable ([AudioAppSession]) -> Void)?
     }
 
     private static let excludedBundleIDs: Set<String> = [
         "com.apple.audio.AudioMIDISetup",
         "com.apple.systempreferences",
+        "com.voiceime.app",
+    ]
+    /// 後から起動・再起動された際に Process Tap の除外リスト再同期を発火させる対象。
+    private static let tapExcludedBundleIDs: Set<String> = [
         "com.voiceime.app",
     ]
 
@@ -201,12 +206,27 @@ public final class ProcessAudioMonitor: @unchecked Sendable {
 
     private func notifyIfSessionsChanged(from objectIDs: [AudioObjectID]) {
         let updated = collectSessions(from: objectIDs)
+        let tapExcludedIDs = Self.collectTapExcludedObjectIDs(from: objectIDs)
         let callback: (@Sendable ([AudioAppSession]) -> Void)? = stateLock.withLock { state in
-            guard state.sessions != updated else { return nil }
+            let sessionsChanged = state.sessions != updated
+            let excludedChanged = state.trackedTapExcludedObjectIDs != tapExcludedIDs
+            guard sessionsChanged || excludedChanged else { return nil }
             state.sessions = updated
+            state.trackedTapExcludedObjectIDs = tapExcludedIDs
             return state.onSessionsChanged
         }
         callback?(updated)
+    }
+
+    private static func collectTapExcludedObjectIDs(from objectIDs: [AudioObjectID]) -> [AudioObjectID] {
+        var result: [AudioObjectID] = []
+        for objectID in objectIDs {
+            if let bundleID = readProcessBundleID(objectID: objectID),
+               tapExcludedBundleIDs.contains(bundleID) {
+                result.append(objectID)
+            }
+        }
+        return result.sorted()
     }
 
     private func syncRunningOutputListeners(for currentObjectIDs: [AudioObjectID]) {

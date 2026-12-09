@@ -39,6 +39,10 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
     private static let globalSlotIndex = 0
     /// 1 IO サイクルで処理する最大フレームチャンク数。
     private static let maxFrameChunk = 4096
+    /// Global Fallback Tap のミュートや IO 干渉から常に除外する外部アプリのバンドル ID。
+    private static let tapExcludedBundleIDs: Set<String> = [
+        "com.voiceime.app",
+    ]
 
     private struct TapHandle {
         let tapID: AudioObjectID
@@ -61,7 +65,6 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         var appTaps: [String: TapHandle] = [:]
         var globalTap: TapHandle?
         var lastExcludedPIDObjects: [AudioObjectID] = []
-        var cachedSelfProcessObjectID: AudioObjectID?
         var settingsGeneration: UInt64 = 0
         var lastSettings = AudioSettings()
         var lastSessions: [AudioAppSession] = []
@@ -118,12 +121,12 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             (state.lastDrivenDeviceID, state.lastSettings, state.lastSessions, state.lastRoutings)
         }
 
-        let initialSampleRate = Self.readNominalSampleRate(deviceID: outputDevice.id)
+        let detectedSampleRate = Self.readNominalSampleRate(deviceID: outputDevice.id)
             ?? outputDevice.sampleRate
         let renderContext = RenderEngineContext(
             maxSlots: Self.maxSlots,
             maxFrameChunk: Self.maxFrameChunk,
-            outputSampleRate: initialSampleRate,
+            outputSampleRate: detectedSampleRate,
             meterPair: meterPair
         )
         renderContext.outputSideRaw.store(side == .left ? 0 : 1, ordering: .relaxed)
@@ -132,13 +135,13 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
         // 旧 Tap を破棄してから新出力を開始するまでの空白時間で OS 側へフル音量素通りしないよう、
         // 先行してミュート維持用の Global Fallback Tap を張ってから旧側を停止する。
-        let preExcluded: [AudioObjectID] = cachedOrReadSelfProcessObjectID().map { [$0] } ?? []
+        let preExcluded = Self.readSystemExcludedProcessObjectIDs(selfPID: selfPID)
         let preGlobalTap = try? createGlobalFallbackTapHandle(
             excludedProcessObjectIDs: preExcluded,
             ringBuffer: renderContext.slot(at: Self.globalSlotIndex).ringBuffer
         )
         if let preGlobalTap {
-            let tapSampleRate = Self.readTapSampleRate(tapID: preGlobalTap.tapID) ?? initialSampleRate
+            let tapSampleRate = Self.readTapSampleRate(tapID: preGlobalTap.tapID) ?? detectedSampleRate
             renderContext.activateSlot(
                 at: Self.globalSlotIndex,
                 gain: 1.0,
@@ -149,10 +152,14 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
         stopLocked()
 
-        // 別の外部モニターへ切り替える場合や復旧リトライ時は、10秒タイムアウトを避けるため事前にサンプルレートを再初期化する。
-        let shouldPreReset = preResetTimeline || (previousDeviceID != kAudioObjectUnknown && previousDeviceID != outputDevice.id)
+        // 別の外部モニターへ切り替える場合・44.1kHz へ取り残されている場合・復旧リトライ時は、
+        // 10秒タイムアウトとレート不整合を避けるため事前にサンプルレートを再初期化する。
+        let needsRateRecovery = abs(detectedSampleRate - 44_100.0) < 1.0
+        let shouldPreReset = preResetTimeline
+            || needsRateRecovery
+            || (previousDeviceID != kAudioObjectUnknown && previousDeviceID != outputDevice.id)
         if shouldPreReset {
-            Self.resetSampleRateTimeline(deviceID: outputDevice.id, settleInterval: 0.12)
+            renderContext.outputSampleRate = Self.resetSampleRateTimeline(deviceID: outputDevice.id)
         }
 
         let clientData = Unmanaged.passUnretained(renderContext).toOpaque()
@@ -172,7 +179,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
         var startStatus = AudioDeviceStart(outputDevice.id, outputIOProcID)
         if startStatus != noErr && !shouldPreReset {
-            Self.resetSampleRateTimeline(deviceID: outputDevice.id, settleInterval: 0.25)
+            renderContext.outputSampleRate = Self.resetSampleRateTimeline(deviceID: outputDevice.id)
             startStatus = AudioDeviceStart(outputDevice.id, outputIOProcID)
         }
         guard startStatus == noErr else {
@@ -393,14 +400,12 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         let updatedAppTaps = currentAppTaps
         stateLock.withLock { $0.appTaps = updatedAppTaps }
 
-        // 音漏れ防止のフォールバック Global Tap を同期する（個別 Tap 済みと自プロセスを除外）。
+        // 音漏れ防止のフォールバック Global Tap を同期する（個別 Tap 済み・自プロセス・VoiceIME 等を除外）。
         var excludedObjects: [AudioObjectID] = []
         for handle in currentAppTaps.values {
             excludedObjects.append(contentsOf: handle.processObjectIDs)
         }
-        if let selfObjID = cachedOrReadSelfProcessObjectID() {
-            excludedObjects.append(selfObjID)
-        }
+        excludedObjects.append(contentsOf: Self.readSystemExcludedProcessObjectIDs(selfPID: selfPID))
         let sortedExcluded = Array(Set(excludedObjects)).sorted()
 
         let currentGlobal = stateLock.withLock { $0.globalTap }
@@ -436,37 +441,71 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
     // MARK: - CoreAudio SampleRate リセット & Process Tap 生成・破棄
 
-    private static func resetSampleRateTimeline(
-        deviceID: AudioDeviceID,
-        settleInterval: TimeInterval = 0.12
-    ) {
-        let originalRate = readNominalSampleRate(deviceID: deviceID) ?? 48_000.0
-        let alternateRate: Double = (originalRate == 44_100.0) ? 48_000.0 : 44_100.0
+    private static func setNominalSampleRate(deviceID: AudioDeviceID, rate: Double) -> OSStatus {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyNominalSampleRate,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        var temp = alternateRate
-        _ = AudioObjectSetPropertyData(
+        var value = rate
+        return AudioObjectSetPropertyData(
             deviceID,
             &address,
             0,
             nil,
             UInt32(MemoryLayout<Double>.size),
-            &temp
+            &value
         )
-        Thread.sleep(forTimeInterval: settleInterval)
-        var restore = originalRate
-        _ = AudioObjectSetPropertyData(
-            deviceID,
-            &address,
-            0,
-            nil,
-            UInt32(MemoryLayout<Double>.size),
-            &restore
-        )
-        Thread.sleep(forTimeInterval: settleInterval)
+    }
+
+    private static func waitForNominalSampleRate(
+        deviceID: AudioDeviceID,
+        expected: Double,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let actual = readNominalSampleRate(deviceID: deviceID),
+               abs(actual - expected) < 1.0 {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if let actual = readNominalSampleRate(deviceID: deviceID),
+           abs(actual - expected) < 1.0 {
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    private static func resetSampleRateTimeline(
+        deviceID: AudioDeviceID,
+        maxWaitPerStep: TimeInterval = 0.40
+    ) -> Double {
+        let currentRate = readNominalSampleRate(deviceID: deviceID) ?? 48_000.0
+        // 44.1kHz に取り残されていた場合も標準の 48kHz へ復帰させる。
+        let targetRate: Double = (abs(currentRate - 44_100.0) < 1.0) ? 48_000.0 : currentRate
+        let alternateRate: Double = (abs(targetRate - 48_000.0) < 1.0) ? 44_100.0 : 48_000.0
+
+        _ = setNominalSampleRate(deviceID: deviceID, rate: alternateRate)
+        _ = waitForNominalSampleRate(deviceID: deviceID, expected: alternateRate, timeout: maxWaitPerStep)
+        Thread.sleep(forTimeInterval: 0.03)
+
+        var restoreStatus = setNominalSampleRate(deviceID: deviceID, rate: targetRate)
+        var restored = waitForNominalSampleRate(deviceID: deviceID, expected: targetRate, timeout: maxWaitPerStep)
+        if !restored {
+            restoreStatus = setNominalSampleRate(deviceID: deviceID, rate: targetRate)
+            restored = waitForNominalSampleRate(deviceID: deviceID, expected: targetRate, timeout: maxWaitPerStep)
+        }
+        if restored {
+            Thread.sleep(forTimeInterval: 0.04)
+        } else if restoreStatus != noErr && abs(currentRate - targetRate) >= 1.0 {
+            _ = setNominalSampleRate(deviceID: deviceID, rate: currentRate)
+            _ = waitForNominalSampleRate(deviceID: deviceID, expected: currentRate, timeout: maxWaitPerStep)
+        }
+
+        return readNominalSampleRate(deviceID: deviceID) ?? targetRate
     }
 
     private func createAppTapHandle(
@@ -640,18 +679,8 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         return value
     }
 
-    private func cachedOrReadSelfProcessObjectID() -> AudioObjectID? {
-        if let cached = stateLock.withLock({ $0.cachedSelfProcessObjectID }) {
-            return cached
-        }
-        if let resolved = Self.readSelfProcessObjectID(selfPID: selfPID) {
-            stateLock.withLock { $0.cachedSelfProcessObjectID = resolved }
-            return resolved
-        }
-        return nil
-    }
-
-    private static func readSelfProcessObjectID(selfPID: pid_t) -> AudioObjectID? {
+    /// 自プロセスおよび VoiceIME 等、Global Fallback Tap から常に除外すべきプロセスオブジェクト ID 一覧を返す。
+    private static func readSystemExcludedProcessObjectIDs(selfPID: pid_t) -> [AudioObjectID] {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -665,7 +694,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             nil,
             &dataSize
         ) == noErr, dataSize > 0 else {
-            return nil
+            return []
         }
 
         let count = Int(dataSize) / MemoryLayout<AudioObjectID>.stride
@@ -678,7 +707,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             &dataSize,
             &objectIDs
         ) == noErr else {
-            return nil
+            return []
         }
 
         var pidAddress = AudioObjectPropertyAddress(
@@ -686,15 +715,31 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
+        var bundleAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyBundleID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        var excluded: [AudioObjectID] = []
         for objectID in objectIDs {
             var pid: pid_t = 0
             var pidSize = UInt32(MemoryLayout<pid_t>.size)
             if AudioObjectGetPropertyData(objectID, &pidAddress, 0, nil, &pidSize, &pid) == noErr,
                pid == selfPID {
-                return objectID
+                excluded.append(objectID)
+                continue
+            }
+
+            var value: Unmanaged<CFString>?
+            var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            if AudioObjectGetPropertyData(objectID, &bundleAddress, 0, nil, &bundleSize, &value) == noErr,
+               let bundleID = value?.takeRetainedValue() as String?,
+               tapExcludedBundleIDs.contains(bundleID) {
+                excluded.append(objectID)
             }
         }
-        return nil
+        return Array(Set(excluded)).sorted()
     }
 }
 
@@ -822,7 +867,7 @@ private final class AtomicMeterPair: @unchecked Sendable {
 private final class RenderEngineContext: @unchecked Sendable {
     let maxSlots: Int
     let maxFrameChunk: Int
-    let outputSampleRate: Double
+    var outputSampleRate: Double
     let slots: [TapSlotState]
 
     let leftDisplayGainBits = Atomic<UInt32>(Float(0.0).bitPattern)
