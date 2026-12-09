@@ -18,6 +18,13 @@ public struct AudioOutputDevice: Identifiable, Sendable, Equatable {
     /// 公称サンプルレート [Hz]。
     public let sampleRate: Double
 
+    /// Bluetooth オーディオ出力デバイス（イヤホン・ヘッドホン・スピーカー等、Classic / LE Audio）かどうか。
+    public var isBluetooth: Bool {
+        channelCount > 0
+            && (transportType == kAudioDeviceTransportTypeBluetooth
+                || transportType == kAudioDeviceTransportTypeBluetoothLE)
+    }
+
     /// 出力デバイス情報を初期化する。
     public init(
         id: AudioDeviceID,

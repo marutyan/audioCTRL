@@ -353,7 +353,7 @@ public final class AppCoordinator {
         var settings = viewModel.settings
         let connectedUIDs = Set(devices.map(\.uid))
         let externalCandidates = devices.filter {
-            $0.transportType != kAudioDeviceTransportTypeBuiltIn && $0.channelCount >= 2
+            $0.transportType != kAudioDeviceTransportTypeBuiltIn && !$0.isBluetooth && $0.channelCount >= 2
         }
         .sorted { $0.uid < $1.uid }
 
@@ -431,8 +431,37 @@ public final class AppCoordinator {
         syncEngineAndViewModelApps()
     }
 
+    /// 接続中の Bluetooth オーディオ出力デバイスのうち優先すべきものを返す（既定出力を優先）。
+    private func preferredBluetoothOutputDevice() -> AudioOutputDevice? {
+        let bluetoothDevices = currentDevices.filter(\.isBluetooth)
+        guard !bluetoothDevices.isEmpty else { return nil }
+        if let defaultID = deviceManager.getDefaultOutputDeviceID(),
+           let currentDefault = bluetoothDevices.first(where: { $0.id == defaultID }) {
+            return currentDefault
+        }
+        return bluetoothDevices.first
+    }
+
     private func evaluateEngineAndRouting(forcePreReset: Bool = false) {
         let settings = viewModel.settings
+
+        // Bluetooth オーディオ出力デバイス（イヤホン等）が接続されている間はバイパスし、OS の既定出力を Bluetooth へ任せる。
+        if let bluetoothDevice = preferredBluetoothOutputDevice() {
+            stopEngineAsync()
+            if deviceManager.getDefaultOutputDeviceID() != bluetoothDevice.id {
+                _ = deviceManager.setDefaultOutputDevice(deviceID: bluetoothDevice.id)
+            }
+            if settings.routeSystemSounds,
+               deviceManager.getDefaultSystemOutputDeviceID() != bluetoothDevice.id {
+                _ = deviceManager.setDefaultSystemOutputDevice(deviceID: bluetoothDevice.id)
+            }
+            viewModel.isBypassed = true
+            viewModel.bypassReason = "Bluetooth output active (\(bluetoothDevice.name))."
+            mediaKeyInterceptor.isBypassed = true
+            syncEngineAndViewModelApps()
+            return
+        }
+
         let pair = deviceManager.resolveDevices(
             leftUID: settings.leftDeviceUID,
             rightUID: settings.rightDeviceUID
@@ -575,7 +604,7 @@ public final class AppCoordinator {
     /// 通知音・スクショ音および内蔵スピーカー向け既定出力を外部ディスプレイへ退避し、無効化時は元へ戻す。
     private func syncSystemAndDefaultOutputDevices(preferredDeviceID: AudioDeviceID?) {
         let externalFallbackID = currentDevices.first(where: {
-            $0.transportType != kAudioDeviceTransportTypeBuiltIn && $0.channelCount >= 2
+            $0.transportType != kAudioDeviceTransportTypeBuiltIn && !$0.isBluetooth && $0.channelCount >= 2
         })?.id
         let targetExternalID = preferredDeviceID ?? externalFallbackID
 
