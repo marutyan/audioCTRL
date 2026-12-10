@@ -39,6 +39,12 @@ public final class AppCoordinator {
     private var meterTask: Task<Void, Never>?
     private var testToneTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    private var wakeRecoveryTask: Task<Void, Never>?
+    private var autoRetryTask: Task<Void, Never>?
+    private var sleepObservers: [NSObjectProtocol] = []
+    private var autoRetryCount: Int = 0
+    private var isSystemSleeping = false
+    private var accessibilityCheckTick: Int = 0
     private var hasStarted = false
 
     /// 音量キー1ステップあたりの増減幅（32段階、約 3.125% 刻み）。
@@ -78,6 +84,14 @@ public final class AppCoordinator {
         testToneTask = nil
         saveTask?.cancel()
         saveTask = nil
+        wakeRecoveryTask?.cancel()
+        wakeRecoveryTask = nil
+        autoRetryTask?.cancel()
+        autoRetryTask = nil
+        for observer in sleepObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        sleepObservers.removeAll()
         if hasStarted {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -158,6 +172,9 @@ public final class AppCoordinator {
         }
         nowPlayingMonitor.start()
 
+        // 4.5. スリープ・画面スリープ時の事前停止と復帰時の自動復旧
+        registerSleepObservers()
+
         // 5. キーボード音量キー横取り（未許可時は起動時に標準ポップアップで権限要求）
         if !PermissionsManager.isAccessibilityTrusted() {
             PermissionsManager.requestAccessibilityPermission()
@@ -192,7 +209,7 @@ public final class AppCoordinator {
                             self.recoveryAttemptedForKey = nil
                         } else {
                             self.stalledTickCount += 1
-                            // 約 2 秒間 IO コールバックが止まった場合はタイムライン復旧またはバイパス退避する
+                            // 約 2 秒間 IO コールバックが止まった場合はタイムライン復旧または安全停止＋自動リトライする
                             if self.stalledTickCount >= 30 {
                                 self.stalledTickCount = 0
                                 if let currentKey = self.activePairKey,
@@ -205,8 +222,9 @@ public final class AppCoordinator {
                                     self.failedPairKey = self.activePairKey
                                     self.stopEngineAsync()
                                     self.viewModel.isBypassed = true
-                                    self.viewModel.bypassReason = "Display audio stopped unexpectedly. Click Retry to retry."
+                                    self.viewModel.bypassReason = "Display audio stalled. Reconnecting automatically..."
                                     self.mediaKeyInterceptor.isBypassed = true
+                                    self.scheduleAutoRetry()
                                 }
                             }
                         }
@@ -219,10 +237,14 @@ public final class AppCoordinator {
                     self.stalledTickCount = 0
                     self.lastObservedCallbackCount = 0
                 }
-                let trusted = PermissionsManager.isAccessibilityTrusted()
-                self.viewModel.accessibilityGranted = trusted
-                if trusted && !self.mediaKeyInterceptor.isRunning {
-                    self.mediaKeyInterceptor.start()
+                self.accessibilityCheckTick &+= 1
+                let checkInterval = self.viewModel.accessibilityGranted ? 75 : 15
+                if self.accessibilityCheckTick % checkInterval == 0 {
+                    let trusted = PermissionsManager.isAccessibilityTrusted()
+                    self.viewModel.accessibilityGranted = trusted
+                    if trusted && !self.mediaKeyInterceptor.isRunning {
+                        self.mediaKeyInterceptor.start()
+                    }
                 }
             }
         }
@@ -262,7 +284,9 @@ public final class AppCoordinator {
 
         viewModel.onRefreshDevicesRequested = { [weak self] in
             guard let self else { return }
+            self.resetAutoRetry()
             self.failedPairKey = nil
+            self.recoveryAttemptedForKey = nil
             self.viewModel.testToneError = nil
             self.handleDevicesChanged(self.deviceManager.refreshDevices())
         }
@@ -274,6 +298,7 @@ public final class AppCoordinator {
 
         viewModel.onSelectActiveSide = { [weak self] side in
             guard let self else { return }
+            self.resetAutoRetry()
             self.manualSideOverrideInFollow = side
             self.failedPairKey = nil
             self.evaluateEngineAndRouting()
@@ -344,7 +369,9 @@ public final class AppCoordinator {
 
     private func handleDevicesChanged(_ devices: [AudioOutputDevice]) {
         if devices != currentDevices {
+            resetAutoRetry()
             failedPairKey = nil
+            recoveryAttemptedForKey = nil
         }
         currentDevices = devices
         viewModel.availableDevices = Self.disambiguatedDeviceItems(from: devices)
@@ -448,6 +475,9 @@ public final class AppCoordinator {
     }
 
     private func evaluateEngineAndRouting(forcePreReset: Bool = false) {
+        if isSystemSleeping {
+            return
+        }
         let settings = viewModel.settings
 
         // Bluetooth オーディオ出力デバイス（イヤホン等）が接続されている間はバイパスし、OS の既定出力を Bluetooth へ任せる。
@@ -568,6 +598,9 @@ public final class AppCoordinator {
                     self.startingPairKey = nil
                     self.activePairKey = targetKey
                     self.failedPairKey = nil
+                    self.lastObservedCallbackCount = self.audioEngine.outputCallbackCount()
+                    self.stalledTickCount = 0
+                    self.resetAutoRetry()
                     self.viewModel.isBypassed = false
                     self.viewModel.bypassReason = nil
                     self.mediaKeyInterceptor.isBypassed = false
@@ -584,12 +617,80 @@ public final class AppCoordinator {
                     self.viewModel.isBypassed = true
                     self.viewModel.bypassReason = "Display output did not respond. Check monitor power/connection, then click Retry."
                     self.mediaKeyInterceptor.isBypassed = true
+                    self.scheduleAutoRetry()
                     self.syncEngineAndViewModelApps()
                 }
             }
         }
 
         syncEngineAndViewModelApps()
+    }
+
+    private func registerSleepObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+        let sleepNames: [NSNotification.Name] = [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification
+        ]
+        for name in sleepNames {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isSystemSleeping = true
+                    self.wakeRecoveryTask?.cancel()
+                    self.resetAutoRetry()
+                    self.stopEngineAsync()
+                }
+            }
+            sleepObservers.append(token)
+        }
+
+        let wakeNames: [NSNotification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification
+        ]
+        for name in wakeNames {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isSystemSleeping = false
+                    self.wakeRecoveryTask?.cancel()
+                    self.wakeRecoveryTask = Task { @MainActor [weak self] in
+                        // DisplayPort Audio のリンク再ネゴシエーション完了を待ってから再構築する
+                        try? await Task.sleep(for: .seconds(1))
+                        guard !Task.isCancelled, let self, !self.isSystemSleeping else { return }
+                        self.failedPairKey = nil
+                        self.recoveryAttemptedForKey = nil
+                        self.resetAutoRetry()
+                        self.handleDevicesChanged(self.deviceManager.refreshDevices())
+                        self.evaluateEngineAndRouting(forcePreReset: true)
+                    }
+                }
+            }
+            sleepObservers.append(token)
+        }
+    }
+
+    private func resetAutoRetry() {
+        autoRetryTask?.cancel()
+        autoRetryTask = nil
+        autoRetryCount = 0
+    }
+
+    private func scheduleAutoRetry() {
+        let delays = [3, 8, 20]
+        guard autoRetryCount < delays.count else { return }
+        let delaySeconds = delays[autoRetryCount]
+        autoRetryCount += 1
+        autoRetryTask?.cancel()
+        autoRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delaySeconds))
+            guard !Task.isCancelled, let self, !self.isSystemSleeping else { return }
+            self.failedPairKey = nil
+            self.recoveryAttemptedForKey = nil
+            self.handleDevicesChanged(self.deviceManager.refreshDevices())
+            self.evaluateEngineAndRouting(forcePreReset: true)
+        }
     }
 
     private func stopEngineAsync() {

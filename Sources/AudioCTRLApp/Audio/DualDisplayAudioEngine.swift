@@ -99,7 +99,8 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
         defer { lifecycleLock.unlock() }
 
         let alreadySameRunning = stateLock.withLock { state -> Bool in
-            guard state.isRunning,
+            guard !preResetTimeline,
+                  state.isRunning,
                   state.outputDevice?.id == outputDevice.id,
                   state.outputDevice?.uid == outputDevice.uid else {
                 return false
@@ -469,7 +470,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
                abs(actual - expected) < 1.0 {
                 return true
             }
-            Thread.sleep(forTimeInterval: 0.02)
+            Thread.sleep(forTimeInterval: 0.015)
         }
         if let actual = readNominalSampleRate(deviceID: deviceID),
            abs(actual - expected) < 1.0 {
@@ -490,7 +491,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
 
         _ = setNominalSampleRate(deviceID: deviceID, rate: alternateRate)
         _ = waitForNominalSampleRate(deviceID: deviceID, expected: alternateRate, timeout: maxWaitPerStep)
-        Thread.sleep(forTimeInterval: 0.03)
+        Thread.sleep(forTimeInterval: 0.02)
 
         var restoreStatus = setNominalSampleRate(deviceID: deviceID, rate: targetRate)
         var restored = waitForNominalSampleRate(deviceID: deviceID, expected: targetRate, timeout: maxWaitPerStep)
@@ -499,7 +500,7 @@ public final class DualDisplayAudioEngine: @unchecked Sendable {
             restored = waitForNominalSampleRate(deviceID: deviceID, expected: targetRate, timeout: maxWaitPerStep)
         }
         if restored {
-            Thread.sleep(forTimeInterval: 0.04)
+            Thread.sleep(forTimeInterval: 0.03)
         } else if restoreStatus != noErr && abs(currentRate - targetRate) >= 1.0 {
             _ = setNominalSampleRate(deviceID: deviceID, rate: currentRate)
             _ = waitForNominalSampleRate(deviceID: deviceID, expected: currentRate, timeout: maxWaitPerStep)

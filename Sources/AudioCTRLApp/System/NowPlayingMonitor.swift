@@ -239,9 +239,10 @@ public final class NowPlayingMonitor {
     private var refreshGeneration: UInt64 = 0
     private var consecutiveNilCount = 0
 
-    /// ポーリング間隔（通常 1.5秒、連続取得不可時は 15秒へバックオフ）。
+    /// ポーリング間隔（通常 1.5秒、連続取得不可時は 15秒、長期未対応時は 60秒へバックオフ）。
     private static let activePollingInterval: Duration = .milliseconds(1500)
     private static let idlePollingInterval: Duration = .seconds(15)
+    private static let unavailablePollingInterval: Duration = .seconds(60)
 
     /// モニターを初期化する。
     public init(onNowPlayingChanged: (@MainActor (NowPlayingInfo?) -> Void)? = nil) {
@@ -260,9 +261,14 @@ public final class NowPlayingMonitor {
         refresh()
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
-                let interval = (self?.consecutiveNilCount ?? 0) >= 4
-                    ? Self.idlePollingInterval
-                    : Self.activePollingInterval
+                let nilCount = self?.consecutiveNilCount ?? 0
+                let interval: Duration = if nilCount >= 10 {
+                    Self.unavailablePollingInterval
+                } else if nilCount >= 4 {
+                    Self.idlePollingInterval
+                } else {
+                    Self.activePollingInterval
+                }
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self, self.isRunning else { break }
                 self.refresh()
